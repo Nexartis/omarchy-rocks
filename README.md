@@ -83,7 +83,7 @@ curl -fsSL https://omarchyrocks.com/install.sh | bash
 Or directly from GitHub:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/prod/scripts/install.sh | bash
 ```
 
 Supported release targets (built automatically via [`.github/workflows/release.yml`](.github/workflows/release.yml)):
