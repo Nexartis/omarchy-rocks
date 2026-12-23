@@ -9,7 +9,7 @@
     "migrate:local": "wrangler d1 migrations apply aimvc-playlists-db --local",
     "migrate:remote": "wrangler d1 migrations apply aimvc-playlists-db --remote",
     "seed:remote": "node scripts/seed-defaults.mjs https://playlists.omarchyrocks.com",
-    "test": "node --test tests/validation.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20260401.0",

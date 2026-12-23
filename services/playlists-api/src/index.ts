@@ -7,7 +7,7 @@ import {
 	validateCommentInput,
 	validateRatingInput,
 	type PlaylistTrack
-} from './validation';
+} from './validation.ts';
 
 interface Env {
 	DB: D1Database;
@@ -28,6 +28,7 @@ interface PlaylistRow {
 	language: string;
 	curator_note: string;
 	author_handle: string;
+	owner_key: string | null;
 	author_did: string;
 	author_device_id: string;
 	author_verified: number;
@@ -53,6 +54,7 @@ interface PlaylistRow {
 interface CommentRow {
 	id: string;
 	playlist_id: string;
+	attribution_source: string | null;
 	author_handle: string;
 	author_did: string;
 	author_device_id: string;
@@ -109,6 +111,28 @@ async function sha256Hex(input: string): Promise<string> {
 		.join('');
 }
 
+const SEED_HANDLE = 'omarchyrocks';
+const SEED_OWNER_KEY = 'seed:v1';
+
+// The seed namespace is disjoint from the hexadecimal account digests.
+async function playlistOwnerKey(auth: AuthorizedIdentity): Promise<string> {
+	if (auth.isSeedAdmin) return SEED_OWNER_KEY;
+	return sha256Hex(JSON.stringify(['playlist-owner/v1', 'sentinel', auth.userId]));
+}
+
+function memberHandle(handle: string): string {
+	// Sentinel verifies the private account, not a public display name. Reserve
+	// the official name even if an email or alias changes case or adds spacing.
+	const normalized = handle.normalize('NFKC').toLowerCase().replace(/[^a-z0-9]/g, '');
+	return normalized === SEED_HANDLE ? 'member' : handle;
+}
+
+function attribution(auth: AuthorizedIdentity, displayHandle: string) {
+	const handle = displayHandle || auth.defaultHandle;
+	if (!auth.isSeedAdmin) return { handle: memberHandle(handle), verified: false };
+	return { handle, verified: handle === SEED_HANDLE };
+}
+
 function randomId(prefix: string): string {
 	const bytes = new Uint8Array(6);
 	crypto.getRandomValues(bytes);
@@ -145,6 +169,7 @@ function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: str
 	const tags = safeJsonArray<string>(row.tags_json);
 	const sourceDomains = safeJsonArray<string>(row.source_domains_json);
 	const base = stripTrailingSlashes(baseUrl);
+	const official = row.owner_key === SEED_OWNER_KEY && row.author_handle === SEED_HANDLE;
 	const obj: Record<string, unknown> = {
 		id: row.id,
 		slug: row.slug,
@@ -155,9 +180,9 @@ function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: str
 		mood: row.mood || '',
 		language: row.language || 'en',
 		curatorNote: row.curator_note || '',
-		authorHandle: row.author_handle,
+		authorHandle: official ? SEED_HANDLE : memberHandle(row.author_handle),
 		authorDid: row.author_did || '',
-		authorVerified: row.author_verified === 1,
+		authorVerified: official && row.author_verified === 1,
 		tags,
 		sourceDomains,
 		trackCount: row.track_count,
@@ -182,12 +207,13 @@ function serializePlaylist(row: PlaylistRow, includeItems: boolean, baseUrl: str
 }
 
 function serializeComment(row: CommentRow) {
+	const official = row.attribution_source === 'seed' && row.author_handle === SEED_HANDLE;
 	return {
 		id: row.id,
 		playlistId: row.playlist_id,
-		authorHandle: row.author_handle,
+		authorHandle: official ? SEED_HANDLE : memberHandle(row.author_handle),
 		authorDid: row.author_did || '',
-		authorVerified: row.author_verified === 1,
+		authorVerified: official && row.author_verified === 1,
 		body: row.body,
 		createdAt: row.created_at
 	};
@@ -242,7 +268,6 @@ async function requireAuthorizedIdentity(
 	env: Env
 ): Promise<AuthResult> {
 	const deviceId = cleanHeaderValue(opts.deviceIdHeader, 128);
-	const creatorDid = cleanHeaderValue(opts.creatorDidHeader, 160);
 
 	if (env.SEED_ADMIN_KEY && opts.seedKey && opts.seedKey === env.SEED_ADMIN_KEY) {
 		return {
@@ -250,8 +275,8 @@ async function requireAuthorizedIdentity(
 			isSeedAdmin: true,
 			userId: 'seed-admin',
 			email: 'curator@omarchyrocks.com',
-			defaultHandle: 'omarchyrocks',
-			creatorDid: creatorDid || 'did:webvh:prod.ocmeregistry.com:showrunner:c26u',
+			defaultHandle: SEED_HANDLE,
+			creatorDid: 'did:webvh:prod.ocmeregistry.com:showrunner:c26u',
 			deviceId: deviceId || 'seed-admin'
 		};
 	}
@@ -284,11 +309,10 @@ async function requireAuthorizedIdentity(
 	try {
 		const resp = await fetch(`${apiBase}/auth/validate`, {
 			method: 'POST',
+			redirect: 'error',
 			headers: {
-				'Content-Type': 'application/json',
 				Authorization: `Bearer ${token}`
-			},
-			body: JSON.stringify({ token })
+			}
 		});
 		if (!resp.ok) {
 			return {
@@ -300,40 +324,23 @@ async function requireAuthorizedIdentity(
 		}
 		const data = (await resp.json()) as {
 			valid?: boolean;
-			user?: { id?: string; email?: string };
-			payload?: { sub?: string; email?: string };
-			email?: string;
+			payload?: { sub?: unknown; email?: unknown; iss?: unknown; aud?: unknown };
 		};
-		if (!data?.valid && !data?.user?.email && !data?.email) {
-			return {
-				ok: false,
-				status: 401,
-				error: 'session_invalid',
-				message: 'Your Sentinel session could not be verified.'
-			};
-		}
-
-		let email = data.user?.email || data.payload?.email || data.email || '';
-		let userId = data.user?.id || data.payload?.sub || '';
-
-		if (!email) {
-			try {
-				const meResp = await fetch(`${apiBase}/users/me`, {
-					method: 'GET',
-					headers: { Authorization: `Bearer ${token}` }
-				});
-				if (meResp.ok) {
-					const me = (await meResp.json()) as { id?: string; email?: string };
-					if (me.email) email = me.email;
-					if (!userId && me.id) userId = me.id;
-				}
-			} catch {
-				// Best-effort profile lookup
-			}
-		}
-
-		const identitySeed = email || userId;
-		if (!identitySeed) {
+		// Sentinel POST /api/auth/validate returns a verified platform identity.
+		// Match userIdSchema and identityTokenSchema at the issuer. Neither an
+		// email nor an unverified profile is a substitute for its subject.
+		const { sub: userId, email, iss, aud } = data?.payload ?? {};
+		if (
+			data?.valid !== true ||
+			iss !== 'nexartis' ||
+			aud !== 'nexartis' ||
+			typeof userId !== 'string' ||
+			userId.length < 10 ||
+			userId.length > 36 ||
+			/\s/.test(userId) ||
+			typeof email !== 'string' ||
+			!email.trim()
+		) {
 			return {
 				ok: false,
 				status: 401,
@@ -342,17 +349,18 @@ async function requireAuthorizedIdentity(
 			};
 		}
 
-		const defaultHandle = email
-			? email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 32) || 'member'
-			: 'member';
+		const defaultHandle = memberHandle(
+			email.split('@')[0].replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 32) || 'member'
+		);
 
 		return {
 			ok: true,
 			isSeedAdmin: false,
-			userId: userId || (await sha256Hex(identitySeed)).slice(0, 24),
+			userId,
 			email: email.toLowerCase(),
 			defaultHandle,
-			creatorDid,
+			// Sentinel proves account identity, not a caller-supplied creator DID.
+			creatorDid: '',
 			deviceId
 		};
 	} catch {
@@ -463,9 +471,19 @@ async function getPlaylistByIdOrSlug(env: Env, idOrSlug: string): Promise<Playli
 		.first<PlaylistRow>();
 }
 
+// D1 runs each batch atomically. Recheck the same binding on every statement
+// in case ownership changed after the initial lookup and before the batch.
+function ftsDeleteStatement(db: D1Database, id: string, ownerKey: string) {
+	return db.prepare(
+		`DELETE FROM playlists_fts WHERE playlist_id = ?1
+		 AND EXISTS (SELECT 1 FROM playlists WHERE id = ?1 AND owner_key = ?2)`
+	).bind(id, ownerKey);
+}
+
 function ftsInsertStatement(
 	db: D1Database,
 	id: string,
+	ownerKey: string,
 	data: {
 		title: string;
 		subtitle: string;
@@ -484,7 +502,8 @@ function ftsInsertStatement(
 			`INSERT INTO playlists_fts (
 				playlist_id, title, subtitle, description, genre, mood, curator_note,
 				tags_text, author_handle, track_titles_text
-			) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)`
+			) SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10
+			  FROM playlists WHERE id = ?1 AND owner_key = ?11`
 		)
 		.bind(
 			id,
@@ -496,7 +515,8 @@ function ftsInsertStatement(
 			data.curatorNote,
 			data.tags.join(' '),
 			data.authorHandle,
-			trackTitlesText
+			trackTitlesText,
+			ownerKey
 		);
 }
 
@@ -544,8 +564,9 @@ async function publishPlaylistCore(
 		uris: data.items.map((it) => it.sourceUri)
 	});
 	const contentHash = await sha256Hex(canonicalForHash);
+	const ownerKey = await playlistOwnerKey(auth);
 	const baseUrl = env.PUBLIC_BASE_URL || DEFAULT_PUBLIC_BASE_URL;
-	const authorHandle = data.authorHandle || auth.defaultHandle;
+	const { handle: authorHandle, verified } = attribution(auth, data.authorHandle);
 	const nowIso = new Date().toISOString();
 	const tagsJson = JSON.stringify(data.tags);
 	const domainsJson = JSON.stringify(data.sourceDomains);
@@ -558,14 +579,8 @@ async function publishPlaylistCore(
 		.first<PlaylistRow>();
 
 	if (existing) {
-		// Allow official seed curation or the original author to enrich metadata in place
-		const canEnrich =
-			auth.isSeedAdmin ||
-			(auth.creatorDid && existing.author_did === auth.creatorDid) ||
-			existing.author_handle.toLowerCase() === authorHandle.toLowerCase();
-
-		if (canEnrich) {
-			await env.DB.batch([
+		if (existing.owner_key === ownerKey) {
+			const [write] = await env.DB.batch([
 				env.DB.prepare(
 					`UPDATE playlists SET
 						subtitle = ?2, description = ?3, genre = ?4, mood = ?5, language = ?6,
@@ -573,9 +588,8 @@ async function publishPlaylistCore(
 						track_count = ?11, total_duration_sec = ?12, cover_url = ?13, share_uri = CASE WHEN ?14 != '' THEN ?14 ELSE share_uri END,
 						featured = CASE WHEN ?15 = 1 THEN 1 ELSE featured END,
 						featured_rank = CASE WHEN ?15 = 1 THEN ?16 ELSE featured_rank END,
-						author_verified = 1,
 						updated_at = ?17
-					WHERE id = ?1`
+					WHERE id = ?1 AND owner_key = ?18`
 				).bind(
 					existing.id,
 					data.subtitle,
@@ -593,10 +607,11 @@ async function publishPlaylistCore(
 					data.shareUri,
 					featuredFlag,
 					featuredRank,
-					nowIso
+					nowIso,
+					ownerKey
 				),
-				env.DB.prepare('DELETE FROM playlists_fts WHERE playlist_id = ?1').bind(existing.id),
-				ftsInsertStatement(env.DB, existing.id, {
+				ftsDeleteStatement(env.DB, existing.id, ownerKey),
+				ftsInsertStatement(env.DB, existing.id, ownerKey, {
 					title: existing.title,
 					subtitle: data.subtitle,
 					description: data.description,
@@ -608,6 +623,9 @@ async function publishPlaylistCore(
 					items: data.items
 				})
 			]);
+			if (write?.meta?.changes !== 1) {
+				return { status: 409, payload: { ok: false, error: 'playlist_changed' } };
+			}
 			const updated = await getPlaylistByIdOrSlug(env, existing.id);
 			return {
 				status: 200,
@@ -640,18 +658,18 @@ async function publishPlaylistCore(
 		env.DB.prepare(
 			`INSERT INTO playlists (
 				id, slug, title, subtitle, description, genre, mood, language, curator_note,
-				author_handle, author_did, author_device_id, author_verified,
+				author_handle, author_did, author_device_id,
 				tags_json, source_domains_json, items_json, track_count, total_duration_sec,
 				cover_url, content_hash, share_uri, imports_count, upvotes_count,
 				rating_avg, rating_count, comment_count, featured, featured_rank,
-				created_at, updated_at
+				created_at, updated_at, owner_key, author_verified
 			) VALUES (
 				?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
-				?10, ?11, ?12, 1,
+				?10, ?11, ?12,
 				?13, ?14, ?15, ?16, ?17,
 				?18, ?19, ?20, 0, 0,
 				0, 0, 0, ?21, ?22,
-				?23, ?23
+				?23, ?23, ?24, ?25
 			)`
 		).bind(
 			id,
@@ -676,9 +694,11 @@ async function publishPlaylistCore(
 			data.shareUri,
 			featuredFlag,
 			featuredRank,
-			nowIso
+			nowIso,
+			ownerKey,
+			verified ? 1 : 0
 		),
-		ftsInsertStatement(env.DB, id, {
+		ftsInsertStatement(env.DB, id, ownerKey, {
 			title: data.title,
 			subtitle: data.subtitle,
 			description: data.description,
@@ -840,14 +860,18 @@ async function addCommentCore(
 
 	const id = randomId('cmt');
 	const nowIso = new Date().toISOString();
-	const authorHandle = parsed.data.authorHandle || auth.defaultHandle;
+	const { handle: authorHandle, verified } = attribution(auth, parsed.data.authorHandle);
 
 	await env.DB.batch([
 		env.DB.prepare(
 			`INSERT INTO playlist_comments (
-				id, playlist_id, author_handle, author_did, author_device_id, author_verified, body, created_at
-			) VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7)`
-		).bind(id, row.id, authorHandle, auth.creatorDid, auth.deviceId, parsed.data.body, nowIso),
+				id, playlist_id, author_handle, author_did, author_device_id, author_verified,
+				body, created_at, attribution_source
+			) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)`
+		).bind(
+			id, row.id, authorHandle, auth.creatorDid, auth.deviceId, verified ? 1 : 0,
+			parsed.data.body, nowIso, auth.isSeedAdmin ? 'seed' : 'sentinel'
+		),
 		env.DB.prepare(
 			'UPDATE playlists SET comment_count = comment_count + 1, updated_at = ?2 WHERE id = ?1'
 		).bind(row.id, nowIso)
@@ -870,7 +894,7 @@ async function addCommentCore(
 						playlistId: row.id,
 						authorHandle,
 						authorDid: auth.creatorDid,
-						authorVerified: true,
+						authorVerified: verified,
 						body: parsed.data.body,
 						createdAt: nowIso
 					}
@@ -1395,11 +1419,8 @@ export default {
 				if (!auth.ok) {
 					return jsonResponse({ ok: false, error: auth.error, message: auth.message }, auth.status);
 				}
-				const isOwner =
-					auth.isSeedAdmin ||
-					(auth.creatorDid && row.author_did && row.author_did === auth.creatorDid) ||
-					row.author_handle.toLowerCase() === auth.defaultHandle.toLowerCase();
-				if (!isOwner) {
+				const ownerKey = await playlistOwnerKey(auth);
+				if (row.owner_key !== ownerKey) {
 					return jsonResponse(
 						{ ok: false, error: 'forbidden', message: 'Only the playlist author can edit it.' },
 						403
@@ -1432,14 +1453,14 @@ export default {
 				}
 				const data = parsed.data;
 				const nowIso = new Date().toISOString();
-				await env.DB.batch([
+				const [write] = await env.DB.batch([
 					env.DB.prepare(
 						`UPDATE playlists SET
 							title = ?2, subtitle = ?3, description = ?4, genre = ?5, mood = ?6,
 							language = ?7, curator_note = ?8, tags_json = ?9, source_domains_json = ?10,
 							items_json = ?11, track_count = ?12, total_duration_sec = ?13, cover_url = ?14,
 							updated_at = ?15
-						WHERE id = ?1`
+						WHERE id = ?1 AND owner_key = ?16`
 					).bind(
 						row.id,
 						data.title,
@@ -1455,10 +1476,11 @@ export default {
 						data.trackCount,
 						data.totalDurationSec,
 						data.coverUrl,
-						nowIso
+						nowIso,
+						ownerKey
 					),
-					env.DB.prepare('DELETE FROM playlists_fts WHERE playlist_id = ?1').bind(row.id),
-					ftsInsertStatement(env.DB, row.id, {
+					ftsDeleteStatement(env.DB, row.id, ownerKey),
+					ftsInsertStatement(env.DB, row.id, ownerKey, {
 						title: data.title,
 						subtitle: data.subtitle,
 						description: data.description,
@@ -1470,6 +1492,9 @@ export default {
 						items: data.items
 					})
 				]);
+				if (write?.meta?.changes !== 1) {
+					return jsonResponse({ ok: false, error: 'playlist_changed' }, 409);
+				}
 				const updated = await getPlaylistByIdOrSlug(env, row.id);
 				return jsonResponse({
 					ok: true,
