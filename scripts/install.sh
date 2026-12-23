@@ -6,7 +6,7 @@
 #
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
-#   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/master/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/prod/scripts/install.sh | bash
 #   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.4.0] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
 
 set -euo pipefail
@@ -295,7 +295,7 @@ build_from_source() {
     if [[ -n "$REQUESTED_VERSION" ]]; then
       git clone --depth 1 --branch "$REQUESTED_VERSION" "https://github.com/${REPO}.git" "$src_dir"
     else
-      git clone --depth 1 "https://github.com/${REPO}.git" "$src_dir"
+      git clone --depth 1 --branch prod "https://github.com/${REPO}.git" "$src_dir"
     fi
   fi
 
@@ -311,7 +311,7 @@ build_from_source() {
     local kit_dir="${TMPDIR_WORK}/omarchy-kit"
     info "Cloning OmarchyKit (${OMARCHYKIT_TAG}) from https://github.com/${OMARCHYKIT_REPO}.git..."
     if ! git clone --depth 1 --branch "${OMARCHYKIT_TAG}" "https://github.com/${OMARCHYKIT_REPO}.git" "$kit_dir" 2>/dev/null; then
-      git clone --depth 1 "https://github.com/${OMARCHYKIT_REPO}.git" "$kit_dir"
+      err "Cannot fetch the selected OmarchyKit release. Check OMARCHYKIT_TAG or provide OMARCHYKIT_SOURCE_DIR."
     fi
     cmake_extra_args+=("-DOMARCHYKIT_SOURCE_DIR=${kit_dir}")
   fi
