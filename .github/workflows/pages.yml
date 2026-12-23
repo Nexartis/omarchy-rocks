@@ -3,7 +3,7 @@ name: Deploy Showcase Site (GitHub Pages)
 
 on:
   push:
-    branches: [master]
+    branches: [prod]
     paths:
       - 'site/**'
       - '.github/workflows/pages.yml'
@@ -20,6 +20,7 @@ concurrency:
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/prod'
     name: Deploy GitHub Pages
     environment:
       name: github-pages

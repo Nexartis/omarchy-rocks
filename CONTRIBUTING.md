@@ -60,7 +60,7 @@ cmake --install build --prefix ~/.local
 
 ## Pull Request & Review Process
 
-1. Fork the repository and branch from `master` (never push directly to protected branches).
+1. Fork the repository and branch from `dev` (never push directly to protected branches).
 2. Keep PRs focused, include unit tests for any logic/security/protocol changes, and attach screenshots for UI or skin updates.
 3. Open a Pull Request using our PR template — CI automatically runs build, `./bin/test -V`, headless CLI/install checks, SQLCipher link checks, desktop/AppStream validation, and `qmllint`, and `@tony-nexartis` is automatically assigned via `.github/CODEOWNERS` for review and approval before merge.
 
