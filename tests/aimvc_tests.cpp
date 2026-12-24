@@ -729,6 +729,211 @@ private slots:
         backend.closePlaylistEditor();
     }
 
+    void bezzConsentRequiresPrivateCompleteRecordAndCurrentScope() {
+        QTemporaryDir root;
+        Backend backend(root.filePath("cfg"));
+        ConsentStore store(backend.configDir());
+        const auto deny = [&] {
+            const auto record = store.read();
+            QVERIFY(!record.isGranted());
+            QCOMPARE(record.defaultMode, QStringLiteral("observe"));
+            QVERIFY(!record.scopeOsAgentAcp && !record.scopeExternalMcpRegister);
+            QVERIFY(!record.scopeLiveTelemetrySpotlight && !record.scopeSafeLocalWrites);
+        };
+        deny();
+        // Use Kit's production writer independently of the Rocks adapter.
+        OmarchyKit::AgentMesh::ConsentStore kit(backend.configDir(), QStringLiteral("omarchy-rocks"));
+        kit.grant("codrive", true, false, true, false, "agy", false, "gemini-pro");
+        const auto saved = OmarchyKit::Core::FsUtil::readOwnedFileStrict(store.filePath(), true);
+        QVERIFY(saved.has_value());
+        QVERIFY(store.read().isGranted());
+        const QJsonObject original = QJsonDocument::fromJson(*saved).object();
+        for (const char *key : {"version", "defaultMode", "updatedAt", "scopes"}) {
+            QJsonObject modified = original;
+            modified.remove(key);
+            QVERIFY(write(store.filePath(), QJsonDocument(modified).toJson()));
+            deny();
+        }
+        auto modified = original;
+        auto scopes = modified.value("scopes").toObject();
+        scopes["safe_local_writes"] = "false";
+        modified["scopes"] = scopes;
+        QVERIFY(write(store.filePath(), QJsonDocument(modified).toJson()));
+        deny();
+        modified = original;
+        modified["version"] = 2;
+        QVERIFY(write(store.filePath(), QJsonDocument(modified).toJson()));
+        deny();
+        modified = original;
+        modified["decision"] = "revoked";
+        QVERIFY(write(store.filePath(), QJsonDocument(modified).toJson()));
+        deny();
+        QVERIFY(write(store.filePath(), *saved));
+        QVERIFY(QFile::setPermissions(store.filePath(), QFile::ReadOwner | QFile::WriteOwner | QFile::ReadGroup));
+        deny();
+        QVERIFY(QFile::setPermissions(store.filePath(), QFile::ReadOwner | QFile::WriteOwner));
+        BezzController bezz(&backend, root.filePath("state"), root.filePath("data"), true, false);
+        QVERIFY(bezz.consentGranted());
+        QCOMPARE(bezz.drivingMode(), QStringLiteral("codrive"));
+        QCOMPARE(bezz.preferredHarness(), QStringLiteral("agy"));
+        QCOMPARE(bezz.activeModelId(), QStringLiteral("gemini-pro"));
+        QVERIFY(!bezz.acpConnected());
+        bezz.refreshHost();
+        QVERIFY(!bezz.acpConnected());
+        bezz.ensureAgentReady();
+        QVERIFY(bezz.acpConnected());
+        QVERIFY(bezz.invokeMcpTool("bezz_get_state", {}).contains("watchHistory"));
+        kit.revoke();
+        QVERIFY(!bezz.invokeMcpTool("bezz_get_state", {}).contains("watchHistory"));
+        bezz.ensureAgentReady();
+        QVERIFY(!bezz.acpConnected());
+        QVERIFY(!bezz.consentGranted());
+        QCOMPARE(bezz.drivingMode(), QStringLiteral("observe"));
+        bezz.setPreferredHarness("agy");
+        QCOMPARE(store.read().decision, QStringLiteral("revoked"));
+        bezz.grantOsAgent("observe", true, false, false, false, "agy");
+        QVERIFY(bezz.acpConnected());
+        const auto state = bezz.invokeMcpTool("bezz_get_state", {});
+        QVERIFY(!state.contains("watchHistory") && !state.contains("currentTitle") && !state.contains("liveShowTitle"));
+        const auto channels = bezz.invokeMcpTool("bezz_list_channels", {});
+        QVERIFY(channels.value("ok").toBool() && !channels.contains("networkStats"));
+        for (const auto &channel : channels.value("channels").toArray())
+            QVERIFY(!channel.toObject().contains("liveShowTitle"));
+        bezz.grantOsAgent("codrive", false, false, false, false, "agy");
+        QVERIFY(!bezz.acpConnected());
+        QCOMPARE(store.read().decision, QStringLiteral("local_only"));
+        bezz.ensureAgentReady();
+        QVERIFY(!bezz.osAgentActive());
+        // An unwritable target cannot grant permissions in memory.
+        QVERIFY(QFile::remove(store.filePath()));
+        QVERIFY(QDir().mkdir(store.filePath()));
+        bezz.grantOsAgent("codrive", true, true, true, true, "agy");
+        QVERIFY(!bezz.consentGranted());
+        QVERIFY(!bezz.acpConnected());
+        deny();
+    }
+
+    void bezzDeferredImportRequiresSameConsent() {
+        QTemporaryDir root;
+        QTcpServer hub;
+        QVERIFY(hub.listen(QHostAddress::LocalHost, 0));
+        Backend backend(root.filePath("cfg"));
+        backend.playlistHub()->setHubUrl(QStringLiteral("http://127.0.0.1:%1").arg(hub.serverPort()));
+        QVERIFY(backend.playlistHub()->hubUrl().startsWith("http://127.0.0.1:"));
+        BezzController bezz(&backend, root.filePath("st"), root.filePath("dt"), true, false);
+        bezz.setPrivacyLockDir(root.filePath("locks"));
+        OmarchyKit::AgentMesh::PrivacyShieldLock shield(root.filePath("locks"));
+        const QByteArray body = R"({"ok":true,"playlist":{"id":"fixture","title":"Fixture","items":[{"title":"Test","sourceUri":"https://www.youtube.com/watch?v=fixture1234"}]}})";
+        const int before = backend.smartChannelCount();
+        enum Change { Revoke, Replace, Shield, None };
+        for (Change change : {Revoke, Replace, Shield, None}) {
+            bezz.grantOsAgent("codrive", false, false, false, true);
+            QJsonObject result;
+            bezz.invokeMcpToolAsync("bezz_import_community_playlist", {{"playlistId", "fixture"}},
+                                    [&](const QJsonObject &reply) { result = reply; });
+            QTRY_VERIFY(hub.hasPendingConnections());
+            auto *peer = hub.nextPendingConnection();
+            QTRY_VERIFY(peer->bytesAvailable() > 0);
+            peer->readAll();
+            if (change == Revoke)
+                bezz.revokeOsAgent();
+            if (change == Replace)
+                bezz.grantOsAgent("codrive", false, false, false, true);
+            if (change == Shield)
+                QVERIFY(shield.acquire("deferred-import", "consent-test"));
+            peer->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+                        + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+            peer->disconnectFromHost();
+            QTRY_VERIFY(!result.isEmpty());
+            QCOMPARE(result.value("ok").toBool(), change == None);
+            QCOMPARE(backend.smartChannelCount(), before + (change == None ? 1 : 0));
+            if (change == Shield)
+                shield.release();
+        }
+        const QJsonObject channel{{"channelId", "smart-fixture"}};
+        const auto playlist = bezz.invokeMcpTool("bezz_get_playlist", channel);
+        QVERIFY(playlist.value("ok").toBool());
+        QVERIFY(!playlist.contains("cursor"));
+        QVERIFY(bezz.invokeMcpTool("bezz_list_channels", {}).value("savedCursorsMatch").toBool());
+        bezz.grantOsAgent("observe", false, false, true, false);
+        QVERIFY(bezz.invokeMcpTool("bezz_get_playlist", channel).contains("cursor"));
+    }
+
+    void bezzConsentSheetOptInAndReconnect() {
+        QTemporaryDir root;
+        Backend backend(root.filePath("cfg"));
+        ConsentStore store(backend.configDir());
+        BezzController bezz(&backend, root.filePath("st"), root.filePath("dt"), true, false);
+        Theme theme;
+        SkinManager skin(root.filePath("skins"));
+        QQmlApplicationEngine engine;
+        engine.addImportPath(QStringLiteral("qrc:/"));
+        engine.addImportPath(QStringLiteral("qrc:/qt/qml"));
+        engine.rootContext()->setContextProperty("backend", &backend);
+        engine.rootContext()->setContextProperty("bezz", &bezz);
+        engine.rootContext()->setContextProperty("theme", &theme);
+        engine.rootContext()->setContextProperty("skin", &skin);
+        engine.loadData("import QtQuick\nimport 'qrc:/views' as Views\n"
+                        "Window { visible: true; width: 460; height: 860; Views.BezzConsentSheet { objectName: 'sheet' } }");
+        QVERIFY(!engine.rootObjects().isEmpty());
+        auto *win = qobject_cast<QQuickWindow *>(engine.rootObjects().first());
+        QVERIFY(win && QTest::qWaitForWindowExposed(win));
+        auto *sheet = win->findChild<QObject *>("sheet");
+        QVERIFY(sheet);
+        const auto open = [&] {
+            QVERIFY(QMetaObject::invokeMethod(sheet, "openOnTab", Q_ARG(QVariant, QStringLiteral("permissions"))));
+            QTRY_VERIFY(sheet->property("opened").toBool());
+        };
+        const auto press = [&](const QString &name) {
+            auto *control = item(win->contentItem(), name);
+            QVERIFY2(control && control->isEnabled(), qPrintable(name));
+            control->forceActiveFocus();
+            QTest::keyClick(win, Qt::Key_Space);
+        };
+        open();
+        auto *grant = item(win->contentItem(), "bezzGrant");
+        QVERIFY(grant);
+        const auto checkLocal = [&] {
+            QCOMPARE(sheet->property("selectedMode").toString(), QStringLiteral("observe"));
+            for (const char *scope : {"scopeAcp", "scopeMcp", "scopeTelemetry", "scopeSafeWrites"})
+                QVERIFY2(!sheet->property(scope).toBool(), scope);
+            QVERIFY(!grant->isEnabled());
+            QVERIFY(!bezz.consentGranted() && !bezz.acpConnected());
+        };
+        checkLocal();
+        press("bezzAllowTelemetry");
+        QVERIFY(sheet->property("scopeTelemetry").toBool());
+        QTest::keyClick(win, Qt::Key_Escape);
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QVERIFY(!QFile::exists(store.filePath()));
+        open();
+        checkLocal();
+        press("bezzLocalOnly");
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QCOMPARE(store.read().decision, QStringLiteral("local_only"));
+        open();
+        checkLocal();
+        press("bezzAllowAcp");
+        press("bezzMode-codrive");
+        QVERIFY(grant->isEnabled());
+        press("bezzGrant");
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QVERIFY(store.read().scopeOsAgentAcp);
+        open();
+        QCOMPARE(sheet->property("selectedMode").toString(), QStringLiteral("codrive"));
+        QVERIFY(sheet->property("scopeAcp").toBool());
+        QVERIFY(!sheet->property("scopeMcp").toBool());
+        QVERIFY(!sheet->property("scopeTelemetry").toBool());
+        QVERIFY(!sheet->property("scopeSafeWrites").toBool());
+        press("bezzRevoke");
+        QTRY_VERIFY(!sheet->property("visible").toBool());
+        QCOMPARE(store.read().decision, QStringLiteral("revoked"));
+        open();
+        checkLocal();
+        bezz.ensureAgentReady();
+        QVERIFY(!bezz.osAgentActive());
+    }
+
     void bezzConsentAcpSecurityAndMcpLoopback() {
         // ACP permission gate strictly inspects structured tool names — even adversarial
         // shell/file calls whose arguments mention `aimvc` or `bezz_` MUST be rejected!
@@ -1373,6 +1578,7 @@ private slots:
         Backend be(cfgDir.path());
         CastManager cm(&be, false);
         BezzController bezz(&be, stDir.path(), dDir.path(), true, false);
+        bezz.grantOsAgent("codrive", false, false, false, true);
         bezz.setCastManager(&cm);
 
         const QJsonObject castResp = bezz.invokeMcpTool("bezz_cast_to_device", {{"deviceId", "lan_web"}});
@@ -1448,6 +1654,7 @@ private slots:
 
         // 4. Enriched Bezz MCP telemetry includes live playback diagnostics.
         BezzController bezz(&be, stDir.path(), dDir.path(), true, false);
+        bezz.grantOsAgent("observe", false, false, true, false);
         const QJsonObject st = bezz.invokeMcpTool("bezz_get_state", {});
         QVERIFY(st.value("ok").toBool());
         QVERIFY(st.value("currentIsSmart").toBool());
@@ -2741,7 +2948,8 @@ private slots:
         QVERIFY(QFile::setPermissions(dir.filePath("agent-os-consent.json"),
                                       QFileDevice::ReadOwner | QFileDevice::WriteOwner));
         ConsentStore store(dir.path());
-        QCOMPARE(store.read().mcpServerName, QString("omarchytv"));
+        QCOMPARE(OmarchyKit::AgentMesh::ConsentStore(dir.path()).read().mcpServerName, QString("omarchytv"));
+        QVERIFY(!store.read().isGranted()); // Legacy metadata alone cannot authorize a connection.
         const auto updated = store.grant("codrive", true, true, true, true, "agy", true, "", "aimvc");
         QCOMPARE(updated.mcpServerName, QString("aimvc"));
         QCOMPARE(store.read().mcpServerName, QString("aimvc"));
@@ -3967,6 +4175,7 @@ private slots:
         be.setMainVideoReady(true);
 
         BezzController bezz(&be, stDir.path(), dataDir.path(), true, false);
+        bezz.grantOsAgent("observe", false, false, true, false);
         const QJsonObject st = bezz.invokeMcpTool("bezz_get_state", {});
         QVERIFY(st.value("ok").toBool());
         QVERIFY(st.contains("currentLive"));
@@ -4969,6 +5178,7 @@ private slots:
         Backend backend(root.filePath("cfg"));
         backend.seedDefaultSmartChannelsIfMissing();
         BezzController bezz(&backend, root.filePath("state"), root.filePath("data"), true, false);
+        bezz.grantOsAgent("codrive", false, false, false, true);
         bezz.setRuntimeDir(root.filePath("rt"));
         bezz.setAgentsDir(root.filePath("agents.d"));
 

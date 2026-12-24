@@ -66,7 +66,7 @@ python3 -B rocks.py readback plan.json
 
 Status verifies an already running owner and its private local MCP socket. For systemd activation it also checks the user socket, trigger and owner service PID. The executable must match `omarchy-rocks` in `~/.local/bin`, `/usr/local/bin` or `/usr/bin`. Creation requires local media, Co-Drive, the wheel released, safe local writes already granted and a single owner. Required runtime grants must go through the stock client.
 
-The tool rejects existing titles and matching plan revisions. Before creating, it compares saved and live Smart Channel IDs, titles, editable metadata and all track data in memory. Protected local or linked channels and oversized replies block direct creation. It requests one new list with `tune` disabled and checks both the live result and saved catalog, including existing lists, current channel and playback flags.
+The tool rejects existing titles and matching plan revisions. Before creating, it compares saved and live Smart Channel IDs, titles, editable metadata and all track data in memory. Protected local or linked channels and oversized replies block direct creation. It requests one new list with `tune` disabled and checks both the live result and saved catalog, including existing lists. With playback sharing off, the player checks the current channel and playback flags during the write and returns only whether they stayed unchanged. When players return the fields, the tool also compares them before and after creation.
 
 A Privacy Shield lock blocks these commands. A stale lock also blocks the tool. Manage shield state in Rocks.
 

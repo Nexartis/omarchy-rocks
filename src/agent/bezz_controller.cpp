@@ -138,7 +138,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
                            : (effectiveMock ? QString() : OmarchyKit::AgentMesh::MeshClient::resolveSocketPath());
 
     m_consent = m_consentStore.read();
-    m_drivingMode = m_consent.defaultMode.isEmpty() ? QStringLiteral("codrive") : m_consent.defaultMode;
+    m_drivingMode = m_consent.defaultMode;
     if (m_mockHost) {
         m_hostInfo = OmarchyHostProbe::probe(m_identity, true);
     } else if (!m_osAgentWatcher.defaultAgent().isEmpty()) {
@@ -190,7 +190,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
         m_hostInfo.defaultLocalModel = m_osAgentWatcher.defaultLocalModel();
         emit hostChanged();
         emit agentSelectionChanged();
-        if (preferredHarness() == QStringLiteral("auto") && m_consent.isGranted() && m_consent.scopeOsAgentAcp)
+        if (m_agentRequested && preferredHarness() == QStringLiteral("auto"))
             connectSelectedTransport();
     });
 
@@ -300,10 +300,9 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
                     owner->m_hostInfo = probed;
                     if (!owner->m_osAgentWatcher.defaultAgent().isEmpty())
                         owner->m_hostInfo.defaultAgent = owner->m_osAgentWatcher.defaultAgent();
-                    const bool consentAllowsMcp = owner->m_consent.isGranted() && owner->m_consent.scopeExternalMcpRegister;
-                    const bool replaceLegacyWithoutBlocking = !owner->m_consent.isDecided()
-                                                              && owner->m_hostInfo.legacyMcpRegistered;
-                    if (owner->m_hostInfo.mcpCliAvailable && (consentAllowsMcp || replaceLegacyWithoutBlocking)) {
+                    owner->refreshConsent();
+                    if (owner->m_hostInfo.mcpCliAvailable && owner->m_consent.isGranted()
+                        && owner->m_consent.scopeExternalMcpRegister) {
                         const bool serverRenamed = !owner->m_consent.mcpServerName.isEmpty()
                                                    && owner->m_consent.mcpServerName != owner->m_identity.mcpServerName;
                         const bool needsRegister = !owner->m_hostInfo.mcpRegistered || serverRenamed;
@@ -311,6 +310,8 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
                         if (needsRegister) {
                             const auto reg = OmarchyHostProbe::registerMcpServer(
                                 QCoreApplication::applicationFilePath(), owner->m_identity, false);
+                            if (!owner->refreshConsent())
+                                return;
                             ok = reg.first;
                         }
                         if (ok && (needsRegister || owner->m_hostInfo.legacyMcpRegistered)) {
@@ -330,12 +331,12 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
                             owner->m_hostInfo.mcpRegistered = true;
                             owner->m_hostInfo.legacyMcpRegistered = false;
                             owner->m_hostInfo.legacyMcpServerName.clear();
-                            if (consentAllowsMcp) {
-                                owner->m_consent.mcpServerName = owner->m_identity.mcpServerName;
-                                owner->m_consent.mcpRegistered = true;
-                                owner->m_consent = owner->m_consentStore.write(owner->m_consent);
+                            if (!owner->refreshConsent())
+                                return;
+                            owner->m_consent.mcpServerName = owner->m_identity.mcpServerName;
+                            owner->m_consent.mcpRegistered = true;
+                            if (owner->acceptSavedGrant(owner->m_consentStore.write(owner->m_consent)))
                                 emit owner->consentChanged();
-                            }
                         }
                     }
                     emit owner->hostChanged();
@@ -680,6 +681,7 @@ void BezzController::setDrivingMode(const QString &mode) {
 }
 
 void BezzController::refreshHost() {
+    refreshConsent();
     ++m_hostGen;
     m_hostInfo = OmarchyHostProbe::probe(m_identity, m_mockHost);
     if (!m_mockHost && !m_osAgentWatcher.defaultAgent().isEmpty())
@@ -689,19 +691,22 @@ void BezzController::refreshHost() {
 }
 
 void BezzController::ensureAgentReady() {
-    m_agentRequested = true;
-    if (m_mockHost || !m_consent.isGranted() || !m_consent.scopeOsAgentAcp)
+    if (!refreshConsent() || !m_consent.isGranted() || !m_consent.scopeOsAgentAcp)
         return;
+    m_agentRequested = true;
     if (!m_acp.isConnected())
         connectSelectedTransport();
 }
 
 void BezzController::setPreferredHarness(const QString &harnessId) {
+    if (!refreshConsent() || !m_consent.isGranted())
+        return;
     const QString cleaned = harnessId.trimmed().toLower();
     const QString target = cleaned.isEmpty() ? QStringLiteral("auto") : cleaned;
     m_consent.preferredHarness = target;
-    m_consent = m_consentStore.write(m_consent);
-    if (m_consent.isGranted() && m_consent.scopeOsAgentAcp)
+    if (!acceptSavedGrant(m_consentStore.write(m_consent)))
+        return;
+    if (m_agentRequested && m_consent.scopeOsAgentAcp)
         connectSelectedTransport();
     emit consentChanged();
     emit agentSelectionChanged();
@@ -709,9 +714,12 @@ void BezzController::setPreferredHarness(const QString &harnessId) {
 }
 
 void BezzController::setPreferredModel(const QString &modelId) {
+    if (!refreshConsent() || !m_consent.isGranted())
+        return;
     const QString cleaned = modelId.trimmed();
     m_consent.preferredModel = cleaned;
-    m_consent = m_consentStore.write(m_consent);
+    if (!acceptSavedGrant(m_consentStore.write(m_consent)))
+        return;
     if (m_acp.isConnected() && !cleaned.isEmpty())
         m_acp.setModel(cleaned);
     emit consentChanged();
@@ -720,11 +728,13 @@ void BezzController::setPreferredModel(const QString &modelId) {
 }
 
 void BezzController::connectSelectedTransport() {
+    if (!refreshConsent() || !m_agentRequested || !m_consent.isGranted() || !m_consent.scopeOsAgentAcp)
+        return;
     const QString eff = effectiveHarness();
     const QString transport = OmarchyHostProbe::harnessTransport(eff);
     if (transport == QStringLiteral("acp")) {
         m_acp.connectAsync(eff, m_dataDir + QStringLiteral("/agent-workspace"), QCoreApplication::applicationFilePath(),
-                           m_mcp.origin(), m_mcp.bearerToken(), m_hostInfo.mcpRegistered,
+                           m_mcp.origin(), m_mcp.bearerToken(), m_consent.scopeExternalMcpRegister && m_hostInfo.mcpRegistered,
                            m_consent.preferredModel, m_mockHost);
     } else {
         m_acp.disconnectClient();
@@ -734,21 +744,41 @@ void BezzController::connectSelectedTransport() {
 void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, bool scopeMcp,
                                   bool scopeTelemetry, bool scopeSafeWrites,
                                   const QString &harnessChoice, const QString &modelChoice) {
-    bool mcpReg = m_hostInfo.mcpRegistered;
+    if (!refreshConsent() || !ConsentStore::validMode(defaultMode))
+        return;
+    if (!(scopeAcp || scopeMcp || scopeTelemetry || scopeSafeWrites)) {
+        setLocalOnly();
+        return;
+    }
+    const bool removeMcp = !scopeMcp && m_consent.scopeExternalMcpRegister && m_consent.mcpRegistered;
+    const QString chosenHarness = harnessChoice.trimmed().isEmpty() ? preferredHarness() : harnessChoice.trimmed().toLower();
+    if (!acceptSavedGrant(m_consentStore.grant(defaultMode, scopeAcp, scopeMcp, scopeTelemetry, scopeSafeWrites,
+                                              chosenHarness, false, modelChoice.trimmed(), m_identity.mcpServerName)))
+        return;
+    ++m_hostGen; // A probe started before this choice must not change the new grant.
+    if (removeMcp) {
+        OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
+        m_hostInfo.mcpRegistered = false;
+    }
     if (scopeMcp && m_hostInfo.mcpCliAvailable) {
         const auto reg = OmarchyHostProbe::registerMcpServer(QCoreApplication::applicationFilePath(), m_identity, m_mockHost);
-        mcpReg = reg.first;
-        if (mcpReg && m_identity.mcpServerName != QStringLiteral("aimvc")) {
+        if (!refreshConsent())
+            return;
+        m_hostInfo.mcpRegistered = reg.first;
+        if (reg.first && m_identity.mcpServerName != QStringLiteral("aimvc")) {
             OmarchyHostProbe::unregisterStaleMcpServer(QStringLiteral("aimvc"), m_mockHost,
                                                        /*allowCanonicalSelfMatch=*/true);
         }
+        if (!refreshConsent())
+            return;
+        if (reg.first) {
+            m_consent.mcpRegistered = true;
+            if (!acceptSavedGrant(m_consentStore.write(m_consent)))
+                return;
+        }
     }
 
-    const QString chosenHarness = harnessChoice.trimmed().isEmpty() ? preferredHarness() : harnessChoice.trimmed().toLower();
-    m_consent = m_consentStore.grant(defaultMode, scopeAcp, scopeMcp, scopeTelemetry, scopeSafeWrites,
-                                     chosenHarness, mcpReg, modelChoice.trimmed(), m_identity.mcpServerName);
     m_drivingMode = m_consent.defaultMode;
-    m_hostInfo.mcpRegistered = mcpReg;
 
     if (m_startServer) {
         if (m_daemon && m_daemon->isRunning())
@@ -757,10 +787,13 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
             (void)m_mcp.start();
     }
 
-    if (scopeAcp)
+    m_agentRequested = scopeAcp;
+    if (scopeAcp) {
         connectSelectedTransport();
-    else
+    } else {
         m_acp.disconnectClient();
+        m_cli.cancel();
+    }
 
     emit consentChanged();
     emit hostChanged();
@@ -773,42 +806,67 @@ void BezzController::grantOsAgent(const QString &defaultMode, bool scopeAcp, boo
                              QStringLiteral("success"));
 }
 
-void BezzController::setLocalOnly() {
-    m_acp.disconnectClient();
-    m_cli.cancel();
-    m_mcp.stop();
-    if (m_daemon)
-        m_daemon->stopLoopbackHttp();
-    m_consent = m_consentStore.setLocalOnly();
-    m_drivingMode = QStringLiteral("observe");
-    emit consentChanged();
-    emit modeChanged();
-    emit statusChanged();
-    emit agentSelectionChanged();
-    emit trustStateChanged();
-    if (m_backend)
-        m_backend->showToast(tr("Bezz set to local curator mode"));
+// Never carry authority across revocation, file replacement or a failed save.
+bool BezzController::refreshConsent() {
+    if (!m_consent.isGranted())
+        return true;
+    const auto saved = m_consentStore.read();
+    if (saved.toVariantMap() == m_consent.toVariantMap())
+        return true;
+    disconnectAgent(saved.isGranted() ? ConsentStore::pending() : saved);
+    return false;
 }
 
-void BezzController::revokeOsAgent() {
+bool BezzController::acceptSavedGrant(const AgentConsentRecord &record) {
+    if (record.isGranted()) {
+        ++m_consentGeneration;
+        m_consent = record;
+        return true;
+    }
+    disconnectAgent(ConsentStore::pending());
+    if (m_backend)
+        m_backend->showToast(tr("Could not save agent permissions"), QStringLiteral("error"));
+    return false;
+}
+
+void BezzController::disconnectAgent(const AgentConsentRecord &record) {
+    ++m_hostGen;
+    ++m_consentGeneration;
+    m_agentRequested = false;
+    m_consent = record;
+    m_drivingMode = QStringLiteral("observe");
     m_acp.disconnectClient();
     m_cli.cancel();
     m_mcp.stop();
     if (m_daemon)
         m_daemon->stopLoopbackHttp();
-    if (m_hostInfo.mcpRegistered)
-        OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
-    m_hostInfo.mcpRegistered = false;
-    m_consent = m_consentStore.revoke();
-    m_drivingMode = QStringLiteral("observe");
     emit consentChanged();
     emit hostChanged();
     emit modeChanged();
     emit statusChanged();
     emit agentSelectionChanged();
     emit trustStateChanged();
+}
+
+void BezzController::setLocalOnly() {
+    if (m_consent.scopeExternalMcpRegister && m_consent.mcpRegistered) {
+        OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
+        m_hostInfo.mcpRegistered = false;
+    }
+    disconnectAgent(m_consentStore.setLocalOnly());
     if (m_backend)
-        m_backend->showToast(tr("OS agent permissions revoked"));
+        m_backend->showToast(m_consentStore.read().decision == m_consent.decision
+                                 ? tr("Bezz set to local curator mode") : tr("Could not save agent permissions"));
+}
+
+void BezzController::revokeOsAgent() {
+    if (m_hostInfo.mcpRegistered || m_consent.mcpRegistered)
+        OmarchyHostProbe::unregisterMcpServer(m_identity, m_mockHost);
+    m_hostInfo.mcpRegistered = false;
+    disconnectAgent(m_consentStore.revoke());
+    if (m_backend)
+        m_backend->showToast(m_consentStore.read().decision == m_consent.decision
+                                 ? tr("OS agent permissions revoked") : tr("Could not save agent permissions"));
 }
 
 void BezzController::takeWheel() {
@@ -857,6 +915,7 @@ void BezzController::sendMessage(const QString &text) {
     if (prompt.isEmpty() || m_busy)
         return;
 
+    refreshConsent();
     m_wheelHeld = false;
     emit modeChanged();
     appendChat(QStringLiteral("operator"), prompt);
@@ -864,12 +923,6 @@ void BezzController::sendMessage(const QString &text) {
     if (osAgentActive()) {
         dispatchOsAgentTurn(prompt);
     } else {
-        // If ACP was granted but disconnected transiently, reconnect in background for the next turn.
-        if (m_consent.isGranted() && m_consent.scopeOsAgentAcp && !m_mockHost
-            && OmarchyHostProbe::harnessTransport(effectiveHarness()) == QStringLiteral("acp")
-            && !m_acp.isConnected()) {
-            connectSelectedTransport();
-        }
         runLocalCurator(prompt);
     }
 }
@@ -909,7 +962,7 @@ QString BezzController::buildSystemContext() const {
     lines << QStringLiteral("Therefore: ALWAYS call `bezz_search_sources` (and `bezz_create_smart_channel` when asked to build/save a channel or playlist) instead of inventing titles, then write a short, fun VJ intro riffing on the vibe without listing raw URLs.");
     lines << QStringLiteral("Available open-stream connectors: youtube, peertube (SepiaSearch), archive (Internet Archive), nasa, ccc (media.ccc.de), iptv_org (legal Free-to-Air live TV), and local.");
     lines << QStringLiteral("Current driving mode: ") + m_drivingMode;
-    if (m_backend) {
+    if (m_backend && telemetryAllowed()) {
         lines << QStringLiteral("Active channel: ") + (m_backend->currentTitle().isEmpty() ? QStringLiteral("None") : m_backend->currentTitle());
         if (!m_backend->liveShowTitle().isEmpty())
             lines << QStringLiteral("AIMVC 24/7 Live On Air right now: ") + m_backend->liveShowTitle();
@@ -974,7 +1027,7 @@ void BezzController::runLocalCurator(const QString &prompt) {
     QPointer<BezzController> self(this);
     m_backend->connectors()->searchAsync(
         query, requestedConnectors, 5,
-        [self, prompt, query, wantsBuildChannel, requestedConnectors](const QList<MediaItem> &items, const QString &note) {
+        [self, prompt, query, wantsBuildChannel, requestedConnectors, generation = m_consentGeneration](const QList<MediaItem> &items, const QString &note) {
             if (!self || !self->m_backend)
                 return;
             self->m_busy = false;
@@ -987,7 +1040,7 @@ void BezzController::runLocalCurator(const QString &prompt) {
                 return;
             }
 
-            const QStringList recent = self->m_backend->watchHistory().mid(0, 20);
+            const QStringList recent = self->telemetryAllowed() ? self->m_backend->watchHistory().mid(0, 20) : QStringList{};
             QList<MediaItem> curated;
             for (const MediaItem &item : items) {
                 if (!recent.contains(item.id) || items.size() <= 4)
@@ -1000,7 +1053,8 @@ void BezzController::runLocalCurator(const QString &prompt) {
             draft.connectors = requestedConnectors;
             draft.items = curated;
 
-            if (wantsBuildChannel && self->m_drivingMode == QStringLiteral("autopilot") && !self->m_wheelHeld) {
+            if (wantsBuildChannel && self->m_drivingMode == QStringLiteral("autopilot")
+                && generation == self->m_consentGeneration && self->allowSafeWrite() && !self->isPrivacyShieldBlockingEgress()) {
                 const QString id = self->m_backend->saveSmartChannel(draft);
                 draft.id = id;
                 self->m_agentActedRecently = true;
@@ -1099,12 +1153,18 @@ void BezzController::removeSmartChannel(const QString &channelId) {
         m_backend->removeSmartChannel(channelId);
 }
 
+bool BezzController::telemetryAllowed() const {
+    return m_consent.isGranted() && m_consent.scopeLiveTelemetrySpotlight
+           && m_consentStore.read().toVariantMap() == m_consent.toVariantMap() && !isPrivacyShieldBlockingEgress();
+}
+
 bool BezzController::allowSafeWrite() const {
     if (m_wheelHeld)
         return false;
     if (m_consent.decision == QStringLiteral("revoked") || m_consent.decision == QStringLiteral("local_only"))
         return false;
-    if (m_consent.isGranted() && !m_consent.scopeSafeLocalWrites)
+    if (m_consent.isGranted() && (!m_consent.scopeSafeLocalWrites
+                                  || m_consentStore.read().toVariantMap() != m_consent.toVariantMap()))
         return false;
     if (!m_mockHost && !m_consent.isGranted())
         return false;
@@ -1459,6 +1519,22 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         return;
     }
 
+    // Network and token callbacks can arrive after a revoke, a replacement grant, or a shield change.
+    const auto mayFinishWrite = [owner = QPointer<BezzController>(this), generation = m_consentGeneration](
+                                    const McpLoopbackServer::ToolResponder &reply) {
+        QString reason;
+        if (!owner || !owner->m_backend)
+            reason = QStringLiteral("controller_destroyed");
+        else if (generation != owner->m_consentGeneration || !owner->allowSafeWrite())
+            reason = QStringLiteral("authority_refused_observe_or_wheel_held");
+        else if (owner->isPrivacyShieldBlockingEgress())
+            reason = QStringLiteral("privacy_shield_egress_blocked");
+        else
+            return true;
+        reply({{QStringLiteral("ok"), false}, {QStringLiteral("error"), reason}});
+        return false;
+    };
+
     if (toolName == QStringLiteral("bezz_expand_playlist")) {
         if (isPrivacyShieldBlockingEgress()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
@@ -1479,11 +1555,9 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         QPointer<BezzController> self(this);
         m_backend->connectors()->expandFromSeedsAsync(
             sc->items, fallbackQ, targetNew,
-            [self, chId, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
-                if (!self || !self->m_backend) {
-                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+            [self, chId, mayFinishWrite, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                if (!mayFinishWrite(respond))
                     return;
-                }
                 const int added = self->m_backend->appendItemsToSmartChannel(chId, found);
                 self->m_agentActedRecently = true;
                 if (const SmartChannel *updated = self->m_backend->findSmartChannel(chId))
@@ -1540,16 +1614,16 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         QPointer<BezzController> self(this);
         m_backend->playlistHub()->fetchPlaylistAsync(
             plId, /*recordImport=*/true,
-            [self, tune, respond = std::move(respond)](bool ok, const SmartChannel &ch, const QJsonObject &meta, const QString &err) {
-                if (!self || !self->m_backend) {
-                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+            [self, tune, mayFinishWrite, respond = std::move(respond)](bool ok, const SmartChannel &ch, const QJsonObject &meta, const QString &err) {
+                if (!mayFinishWrite(respond))
                     return;
-                }
                 if (!ok) {
                     respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), err}});
                     return;
                 }
                 const QString savedId = self->m_backend->saveSmartChannel(ch);
+                if (tune && !mayFinishWrite(respond))
+                    return;
                 if (tune)
                     self->m_backend->tuneChannelById(savedId, /*fromAgent=*/true);
                 self->m_agentActedRecently = true;
@@ -1607,12 +1681,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
 
         QPointer<BezzController> self(this);
         m_backend->ensureSentinelAccessToken(
-            [self, scCopy, author, desc, tags, respond = std::move(respond)](bool tokOk, const QString &token,
+            [self, scCopy, author, desc, tags, mayFinishWrite, respond = std::move(respond)](bool tokOk, const QString &token,
                                                                               const QString &tokErr) mutable {
-                if (!self || !self->m_backend) {
-                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                if (!mayFinishWrite(respond))
                     return;
-                }
                 if (!tokOk || token.isEmpty()) {
                     respond({{QStringLiteral("ok"), false},
                              {QStringLiteral("error"), QStringLiteral("enrollment_required")},
@@ -1658,12 +1730,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         }
         QPointer<BezzController> self(this);
         m_backend->ensureSentinelAccessToken(
-            [self, plId, score, respond = std::move(respond)](bool tokOk, const QString &token,
+            [self, plId, score, mayFinishWrite, respond = std::move(respond)](bool tokOk, const QString &token,
                                                               const QString &tokErr) mutable {
-                if (!self || !self->m_backend) {
-                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                if (!mayFinishWrite(respond))
                     return;
-                }
                 if (!tokOk || token.isEmpty()) {
                     respond({{QStringLiteral("ok"), false},
                              {QStringLiteral("error"), QStringLiteral("enrollment_required")},
@@ -1709,12 +1779,10 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         const QString author = m_backend->enrolledEmail().section(QLatin1Char('@'), 0, 0);
         QPointer<BezzController> self(this);
         m_backend->ensureSentinelAccessToken(
-            [self, plId, body, author, respond = std::move(respond)](bool tokOk, const QString &token,
+            [self, plId, body, author, mayFinishWrite, respond = std::move(respond)](bool tokOk, const QString &token,
                                                                      const QString &tokErr) mutable {
-                if (!self || !self->m_backend) {
-                    respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("controller_destroyed")}});
+                if (!mayFinishWrite(respond))
                     return;
-                }
                 if (!tokOk || token.isEmpty()) {
                     respond({{QStringLiteral("ok"), false},
                              {QStringLiteral("error"), QStringLiteral("enrollment_required")},
@@ -1802,6 +1870,12 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         return {{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("backend_unavailable")}};
 
     if (toolName == QStringLiteral("bezz_get_state")) {
+        if (!telemetryAllowed()) {
+            // Keep local playlist readiness independent of playback and viewing history.
+            const QJsonObject connectors{{QStringLiteral("localMediaEnabled"), localMediaEnabled()}};
+            return {{QStringLiteral("ok"), true}, {QStringLiteral("drivingMode"), m_drivingMode},
+                    {QStringLiteral("wheelHeld"), m_wheelHeld}, {QStringLiteral("connectors"), connectors}};
+        }
         QJsonArray skinList;
         if (m_skin) {
             for (const QVariant &v : m_skin->availableSkins())
@@ -1873,6 +1947,29 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
 
     if (toolName == QStringLiteral("bezz_list_channels")) {
         QJsonArray arr;
+        if (!telemetryAllowed()) {
+            for (const QVariant &v : m_backend->channels()) {
+                const auto channel = v.toMap();
+                arr.append(QJsonObject{{"id", channel.value("id").toString()}, {"kind", channel.value("kind").toString()},
+                                       {"title", channel.value("title").toString()}});
+            }
+            // Local imports must detect a stale catalog without disclosing the playback cursor.
+            const auto file = OmarchyKit::Core::FsUtil::readOwnedFileStrict(
+                m_backend->configDir() + QStringLiteral("/smart-channels.json"), false, 64 * 1024 * 1024);
+            const auto catalog = file ? QJsonDocument::fromJson(*file) : QJsonDocument{};
+            const auto rows = catalog.array();
+            bool match = catalog.isArray() && rows.size() == m_backend->smartChannelCount();
+            for (const auto &entry : rows) {
+                const auto row = entry.toObject();
+                const auto *channel = m_backend->findSmartChannel(row.value("id").toString());
+                if (!channel || row.value("cursor") != QJsonValue(channel->cursor)) {
+                    match = false;
+                    break;
+                }
+            }
+            return {{QStringLiteral("ok"), true}, {QStringLiteral("channels"), arr},
+                    {QStringLiteral("savedCursorsMatch"), match}};
+        }
         for (const QVariant &v : m_backend->channels())
             arr.append(QJsonObject::fromVariantMap(v.toMap()));
         return {
@@ -1933,13 +2030,20 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
                      rejectedItems > 0 ? QStringLiteral("unsafe_media_uri_rejected")
                                        : QStringLiteral("title_and_items_required")}};
         }
+        const auto previousChannel = m_backend->currentChannelId();
+        const bool previousRequested = m_backend->playbackRequested();
+        const bool previousPlaying = m_backend->playing();
         const QString id = m_backend->saveSmartChannel(sc);
         sc.id = id;
         m_turnPendingCard = buildSmartChannelCard(sc, QStringLiteral("Bezz curated"));
         m_agentActedRecently = true;
         if (args.value(QStringLiteral("tune")).toBool(false))
             m_backend->tuneChannelById(id, true);
+        // Confirm the effect of this write without exposing playback details.
+        const bool unchanged = previousChannel == m_backend->currentChannelId()
+                               && previousRequested == m_backend->playbackRequested() && previousPlaying == m_backend->playing();
         return {{QStringLiteral("ok"), true},
+                {QStringLiteral("playbackUnchanged"), unchanged},
                 {QStringLiteral("channelId"), id},
                 {QStringLiteral("itemCount"), static_cast<int>(sc.items.size())},
                 {QStringLiteral("rejectedCount"), rejectedItems}};
@@ -2046,7 +2150,7 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("tags"), tagsArr},
             {QStringLiteral("curatorNote"), sc->curatorNote},
             {QStringLiteral("favorite"), m_backend->isFavorite(sc->id)},
-            {QStringLiteral("cursor"), sc->cursor},
+            {QStringLiteral("cursor"), telemetryAllowed() ? QJsonValue(sc->cursor) : QJsonValue::Undefined},
             {QStringLiteral("trackCount"), static_cast<int>(sc->items.size())},
             {QStringLiteral("totalDurationSec"), sc->totalDurationSec()},
             {QStringLiteral("totalDurationLabel"), PlaylistCodec::formatTotalDuration(sc->totalDurationSec())},
@@ -2197,7 +2301,7 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
         return {
             {QStringLiteral("ok"), ok},
             {QStringLiteral("channelId"), chId},
-            {QStringLiteral("cursor"), updated ? updated->cursor : 0},
+            {QStringLiteral("cursor"), telemetryAllowed() && updated ? QJsonValue(updated->cursor) : QJsonValue::Undefined},
             {QStringLiteral("trackCount"), updated ? static_cast<int>(updated->items.size()) : 0},
             {QStringLiteral("items"), titles},
         };
@@ -2223,7 +2327,7 @@ QJsonObject BezzController::invokeMcpTool(const QString &toolName, const QJsonOb
             {QStringLiteral("ok"), ok},
             {QStringLiteral("channelId"), chId},
             {QStringLiteral("playMode"), updated ? updated->playMode : QString()},
-            {QStringLiteral("cursor"), updated ? updated->cursor : 0},
+            {QStringLiteral("cursor"), telemetryAllowed() && updated ? QJsonValue(updated->cursor) : QJsonValue::Undefined},
             {QStringLiteral("trackCount"), updated ? static_cast<int>(updated->items.size()) : 0},
         };
     }
