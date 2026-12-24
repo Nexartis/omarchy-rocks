@@ -62,7 +62,7 @@ SCAN_ROOTS: list[tuple[str, Path]] = [
     ("cubicube-com", HOME / "Work" / "cubicube-com" / "static"),
     ("nexartis-com", HOME / "Work" / "mvc-omarchy-tv" / "nexartis-com" / "static"),
     ("ocmeco-org", HOME / "Work" / "mvc-omarchy-tv" / "ocmeco-org" / "static"),
-    ("voyager-suite", HOME / "Work" / "auris-omarchy-voyager-suite" / "web" / "static" / "media"),
+    ("voyager-suite", HOME / "Work" / "voyagersuite-link" / "web" / "static" / "media"),
     ("bezz-prerolls", HOME / "Work" / "aimvc-omarchy" / "assets" / "preroll"),
     ("dj-squircle-skins", HOME / "Work" / "video-dj-studio" / "dj-squircle-studio" / "static" / "skins"),
     ("vault-incoming", VAULT_ROOT / "incoming"),
