@@ -115,6 +115,10 @@ cmake --install build
 
 Or package natively with Arch `makepkg` using [packaging/PKGBUILD](packaging/PKGBUILD).
 
+The [local playlist tool](tools/playlist-review/README.md) checks ordered MP4 clips, prepares a new Smart Channel import and reads back operator picks.
+
+For the optional [Bezz local playlist review](docs/LOCAL-REVIEW.md), use the reviewed Kit playlist codec and enable `OMARCHY_ROCKS_BUILD_REVIEW`. The terminal tool freezes one private range for Squircle or Open Creator Studio without starting the player or delivering a message.
+
 ## Contributing & Pull Requests
 
 Contributions, new open-stream connectors, visual skins, and bug fixes are welcome!

@@ -20,7 +20,7 @@ jobs:
       - name: Install build and Qt 6 dependencies
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake dbus openssl sqlcipher zlib \
+            git base-devel cmake dbus openssl sqlcipher zlib python ffmpeg \
             desktop-file-utils appstream \
             qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
             qt6-svg qt6-wayland
@@ -44,7 +44,7 @@ jobs:
 
       - name: Build
         run: |
-          su tester -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
+          su tester -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHY_ROCKS_TEST_PLAYLIST_TOOL=ON -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
 
       - name: Run unit, security, i18n, and QML tests
         run: su tester -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
