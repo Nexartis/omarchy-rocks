@@ -218,7 +218,51 @@ omarchy_rocks_apply_hardening(omarchy_rocks_tests)
 add_test(NAME omarchy_rocks_tests COMMAND omarchy_rocks_tests)
 set_tests_properties(omarchy_rocks_tests PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen;QT_IM_MODULE=none")
 
+option(OMARCHY_ROCKS_TEST_PLAYLIST_TOOL "Test the local Python playlist tool with a disposable player profile" OFF)
+if(OMARCHY_ROCKS_TEST_PLAYLIST_TOOL)
+  find_package(Python3 3.11 REQUIRED COMPONENTS Interpreter)
+  find_program(OMARCHY_ROCKS_FFPROBE ffprobe REQUIRED)
+  add_executable(omarchy_rocks_playlist_fixture tools/playlist-review/preview_fixture.cpp)
+  target_link_libraries(omarchy_rocks_playlist_fixture PRIVATE omarchy_rocks_core)
+  omarchy_rocks_apply_hardening(omarchy_rocks_playlist_fixture)
+  add_test(NAME omarchy_rocks_playlist_tool_tests
+    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/playlist-review/test_rocks.py" -v)
+  set_tests_properties(omarchy_rocks_playlist_tool_tests PROPERTIES
+    TIMEOUT 90
+    ENVIRONMENT "ROCKS_TEST_PLAYER=$<TARGET_FILE:omarchy-rocks>;ROCKS_TEST_RECEIVER=$<TARGET_FILE:omarchy_rocks_playlist_fixture>")
+endif()
+
 include(GNUInstallDirs)
+# Keep the default app compatible with the stable Kit pin until it bundles the v1 codec.
+option(OMARCHY_ROCKS_BUILD_REVIEW "Build offline Bezz playlist review (Linux, Kit playlist v1)" OFF)
+if(OMARCHY_ROCKS_BUILD_REVIEW)
+  if(_omarchykit_src_dir AND NOT EXISTS "${_omarchykit_src_dir}/include/omarchy_kit/crypto/playlist_handoff_wire.hpp")
+    message(FATAL_ERROR "OMARCHY_ROCKS_BUILD_REVIEW requires a Kit checkout with playlist_handoff_wire.hpp")
+  endif()
+  add_library(omarchy_rocks_review STATIC src/agent/playlist_review.h src/agent/playlist_review.cpp)
+  target_include_directories(omarchy_rocks_review PUBLIC src)
+  target_link_libraries(omarchy_rocks_review PUBLIC OmarchyKit::Crypto OmarchyKit::AgentMesh Qt6::Core)
+  target_compile_options(omarchy_rocks_review PUBLIC ${OMARCHY_WARN_FLAGS})
+  omarchy_rocks_apply_hardening(omarchy_rocks_review)
+
+  add_executable(omarchy-rocks-review src/agent/review_cli.cpp)
+  target_link_libraries(omarchy-rocks-review PRIVATE omarchy_rocks_review)
+  omarchy_rocks_apply_hardening(omarchy-rocks-review)
+  install(TARGETS omarchy-rocks-review RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+
+  # Test actual SmartChannel exports without linking connector code into the CLI.
+  add_executable(omarchy_rocks_review_tests tests/playlist_review_tests.cpp
+    src/playlist_codec.cpp src/connectors/content_connector.cpp src/platform/fs_util.cpp)
+  target_compile_definitions(omarchy_rocks_review_tests PRIVATE
+    REVIEW_BIN="$<TARGET_FILE:omarchy-rocks-review>"
+    REVIEW_MEDIA="${CMAKE_CURRENT_SOURCE_DIR}/assets/preroll/bezz-booth-decks.mp4")
+  add_dependencies(omarchy_rocks_review_tests omarchy-rocks-review)
+  target_link_libraries(omarchy_rocks_review_tests PRIVATE omarchy_rocks_review Qt6::Test Qt6::Network ZLIB::ZLIB util)
+  omarchy_rocks_apply_hardening(omarchy_rocks_review_tests)
+  add_test(NAME omarchy_rocks_review_tests COMMAND omarchy_rocks_review_tests)
+  set_tests_properties(omarchy_rocks_review_tests PROPERTIES TIMEOUT 90)
+endif()
+
 install(TARGETS omarchy-rocks RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
 install(PROGRAMS scripts/omarchy-vault-sync.py DESTINATION ${CMAKE_INSTALL_BINDIR} RENAME omarchy-vault-sync)
 install(CODE "
