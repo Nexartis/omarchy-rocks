@@ -12,7 +12,7 @@ ModalSheet {
 
     title: root.activeTab === "trust"
            ? qsTr("Agents & Trust")
-           : (bezz.consentGranted ? qsTr("Omarchy OS Agent Connected") : qsTr("Connect Bezz to Your Omarchy OS Agent?"))
+           : qsTr("Bezz OS Agent permissions")
     subtitle: root.activeTab === "trust"
               ? qsTr("Local daemon sockets, Privacy Shield, A2A agent card & runtime grants")
               : qsTr("Follows your Omarchy default agent or any installed harness with zero API keys")
@@ -20,11 +20,12 @@ ModalSheet {
     sheetWidth: 560
 
     property string activeTab: "permissions" // "permissions" | "trust"
-    property bool scopeAcp: true
-    property bool scopeMcp: true
-    property bool scopeTelemetry: true
-    property bool scopeSafeWrites: true
-    property string selectedMode: "codrive"
+    property bool scopeAcp: false
+    property bool scopeMcp: false
+    property bool scopeTelemetry: false
+    property bool scopeSafeWrites: false
+    readonly property bool hasScopes: scopeAcp || scopeMcp || scopeTelemetry || scopeSafeWrites
+    property string selectedMode: "observe"
     property string selectedHarness: "auto"
     property string selectedModel: ""
 
@@ -33,24 +34,26 @@ ModalSheet {
         open()
     }
 
-    onOpened: {
+    function resetChoices() {
+        const saved = bezz.consentGranted ? bezz.consent : null
+        selectedHarness = saved ? bezz.preferredHarness : "auto"
+        selectedModel = saved ? saved.preferredModel : ""
+        selectedMode = saved ? saved.defaultMode : "observe"
+        scopeAcp = saved !== null && saved.scopeOsAgentAcp === true
+        scopeMcp = saved !== null && saved.scopeExternalMcpRegister === true
+        scopeTelemetry = saved !== null && saved.scopeLiveTelemetrySpotlight === true
+        scopeSafeWrites = saved !== null && saved.scopeSafeLocalWrites === true
+    }
+
+    onAboutToShow: {
         bezz.refreshHost()
         bezz.refreshTrustState()
-        selectedHarness = bezz.preferredHarness || "auto"
-        selectedModel = bezz.activeModelId || ""
-        if (bezz.consentGranted) {
-            selectedMode = bezz.consent.defaultMode || "codrive"
-            scopeAcp = Boolean(bezz.consent.scopeOsAgentAcp)
-            scopeMcp = Boolean(bezz.consent.scopeExternalMcpRegister)
-            scopeTelemetry = Boolean(bezz.consent.scopeLiveTelemetrySpotlight)
-            scopeSafeWrites = Boolean(bezz.consent.scopeSafeLocalWrites)
-        } else {
-            selectedMode = "codrive"
-            scopeAcp = true
-            scopeMcp = true
-            scopeTelemetry = true
-            scopeSafeWrites = true
-        }
+        resetChoices()
+    }
+
+    Connections {
+        target: bezz
+        function onConsentChanged() { root.resetChoices() }
     }
 
     // Top segmented tab switcher: Permissions | Agents & Trust
@@ -156,6 +159,7 @@ ModalSheet {
 
         // Agent harness picker (Follow OS Default or explicit installed harness)
         ColumnLayout {
+            visible: root.scopeAcp
             Layout.fillWidth: true
             spacing: 6
 
@@ -220,7 +224,7 @@ ModalSheet {
 
         // Optional live model picker (populated from ACP availableModels or omarchy-local-ai)
         ColumnLayout {
-            visible: bezz.availableModels.length > 0
+            visible: root.scopeAcp && bezz.availableModels.length > 0
             Layout.fillWidth: true
             spacing: 6
 
@@ -284,6 +288,7 @@ ModalSheet {
         }
 
         ToggleRow {
+            objectName: "bezzAllowAcp"
             Layout.fillWidth: true
             title: qsTr("In-app Co-Drive via OS Agent")
             description: qsTr("Run Bezz with your selected Omarchy agent (ACP or headless CLI)")
@@ -292,6 +297,7 @@ ModalSheet {
         }
 
         ToggleRow {
+            objectName: "bezzAllowMcp"
             Layout.fillWidth: true
             title: qsTr("Register live Omarchy Rocks MCP server")
             description: qsTr("Registers `omarchy-rocks --mcp-bridge` over AF_UNIX mcp.sock (TCP loopback disabled by default)")
@@ -300,6 +306,7 @@ ModalSheet {
         }
 
         ToggleRow {
+            objectName: "bezzAllowTelemetry"
             Layout.fillWidth: true
             title: qsTr("Live guide & playback awareness")
             description: qsTr("Share active channel and watch history locally with Bezz (instant Take the Wheel)")
@@ -308,6 +315,7 @@ ModalSheet {
         }
 
         ToggleRow {
+            objectName: "bezzAllowWrites"
             Layout.fillWidth: true
             title: qsTr("Safe local channel building")
             description: qsTr("Search open connectors, build smart channels, and tune local playback")
@@ -317,6 +325,7 @@ ModalSheet {
 
         // Startup authority mode selector (stacks cleanly on narrow quarter-tiles)
         GridLayout {
+            visible: root.hasScopes
             Layout.fillWidth: true
             columns: root.width < 480 ? 1 : 2
             columnSpacing: Tokens.spaceMd
@@ -355,6 +364,16 @@ ModalSheet {
                         Rectangle {
                             required property var modelData
                             readonly property bool active: root.selectedMode === modelData.key
+                            objectName: "bezzMode-" + modelData.key
+                            activeFocusOnTab: true
+                            Accessible.role: Accessible.RadioButton
+                            Accessible.name: modelData.label
+                            Accessible.checked: active
+                            Accessible.onPressAction: root.selectedMode = modelData.key
+                            Keys.onSpacePressed: root.selectedMode = modelData.key
+                            Keys.onReturnPressed: root.selectedMode = modelData.key
+                            border.width: activeFocus ? 1 : 0
+                            border.color: active ? theme.accentForeground : theme.accent
                             Layout.fillWidth: true
                             Layout.fillHeight: true
                             radius: theme.controlRadius > 0 ? Math.max(4, theme.controlRadius - 2) : 6
@@ -387,6 +406,7 @@ ModalSheet {
             spacing: Tokens.spaceSm
 
             ActionButton {
+                objectName: "bezzRevoke"
                 visible: bezz.consentGranted
                 variant: "danger"
                 text: qsTr("Revoke")
@@ -397,7 +417,8 @@ ModalSheet {
             }
 
             ActionButton {
-                variant: "ghost"
+                objectName: "bezzLocalOnly"
+                variant: root.hasScopes ? "ghost" : "primary"
                 text: qsTr("Local curator only")
                 onClicked: {
                     bezz.setLocalOnly()
@@ -406,6 +427,8 @@ ModalSheet {
             }
 
             ActionButton {
+                objectName: "bezzGrant"
+                enabled: root.hasScopes
                 variant: "primary"
                 iconName: "check"
                 text: bezz.consentGranted ? qsTr("Update Grant") : qsTr("Connect Agent")
@@ -624,7 +647,7 @@ ModalSheet {
                     textFormat: Text.PlainText
                     text: "agents.d/bezz.json · Ed25519 "
                           + (bezz.agentCardSummary.fingerprint || "—")
-                          + " · " + String(bezz.agentCardSummary.skillsCount || 27) + " skills"
+                          + " · " + String(bezz.agentCardSummary.skillsCount || 0) + " skills"
                     font.family: KitUI.Tokens.monoFamily
                     font.pixelSize: KitUI.Tokens.fontCaption
                     color: KitUI.Tokens.mutedText
@@ -688,6 +711,17 @@ ModalSheet {
 
                     RowLayout {
                         required property var modelData
+                        readonly property string expiryLabel: {
+                            const exp = Number(modelData.expires_at_ms || 0)
+                            if (exp <= 0)
+                                return ""
+                            const remSec = Math.max(0, Math.floor((exp - Date.now()) / 1000))
+                            if (remSec >= 3600)
+                                return " · " + Math.floor(remSec / 3600) + "h"
+                            if (remSec >= 60)
+                                return " · " + Math.floor(remSec / 60) + "m"
+                            return " · " + remSec + "s"
+                        }
                         Layout.fillWidth: true
                         spacing: 6
 
@@ -702,6 +736,7 @@ ModalSheet {
                             text: (modelData.subject_id || "mcp.sock")
                                   + " · " + ((modelData.scopes || []).join(", "))
                                   + " (" + String(modelData.grant_id || "").slice(0, 12) + ")"
+                                  + parent.expiryLabel
                             font.family: KitUI.Tokens.monoFamily
                             font.pixelSize: KitUI.Tokens.fontCaption
                             color: KitUI.Tokens.secondaryText
@@ -718,6 +753,16 @@ ModalSheet {
                             onClicked: bezz.revokeRuntimeGrant(modelData.grant_id)
                         }
                     }
+                }
+
+                Text {
+                    visible: bezz.activeGrants.length > 4
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: qsTr("+%1 more").arg(bezz.activeGrants.length - 4)
+                    font.family: KitUI.Tokens.monoFamily
+                    font.pixelSize: KitUI.Tokens.fontCaption
+                    color: KitUI.Tokens.mutedText
                 }
             }
         }

@@ -143,15 +143,19 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
         spec.destructiveHint = (name == QLatin1String("bezz_remove_channel")
                                 || name == QLatin1String("bezz_merge_playlists")
                                 || name == QLatin1String("bezz_playlist_link_revoke"));
-        spec.gateTier = (name == QLatin1String("bezz_remove_channel")
-                         || name == QLatin1String("bezz_vault_send")
-                         || name == QLatin1String("bezz_vault_pull")
-                         || name == QLatin1String("bezz_playlist_link_create")
-                         || name == QLatin1String("bezz_playlist_link_accept")
-                         || name == QLatin1String("bezz_playlist_link_sync")
-                         || name == QLatin1String("bezz_playlist_link_revoke"))
-                            ? GateTier::ExceptionGate
-                            : GateTier::AutoAllow;
+        if (name == QLatin1String("bezz_remove_channel")
+            || name == QLatin1String("bezz_playlist_link_revoke")
+            || name == QLatin1String("bezz_publish_playlist")) {
+            spec.gateTier = GateTier::ExceptionGate;
+        } else if (name == QLatin1String("bezz_vault_send")
+                   || name == QLatin1String("bezz_vault_pull")
+                   || name == QLatin1String("bezz_playlist_link_create")
+                   || name == QLatin1String("bezz_playlist_link_accept")
+                   || name == QLatin1String("bezz_playlist_link_sync")) {
+            spec.gateTier = GateTier::SessionBatchGrant;
+        } else {
+            spec.gateTier = GateTier::AutoAllow;
+        }
 
         // `bezz_create_smart_channel` is synchronous and uses McpToolOutcome::Kind::InputRequired
         // for MRTR form elicitation when title is omitted.
@@ -240,15 +244,17 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
                     const GateVerdict spoof = McpLoopbackServer::checkExceptionGateWithMetaChallenge(
                         *self->m_gate, toolName, arguments, ctx.provenance, /*destructive=*/true);
                     if (!spoof.allowed) {
-                        const GateChallenge ch = self->m_gate->createChallenge(GateChallengeRequest{
-                            GateTier::ExceptionGate,
-                            toolName,
-                            QStringLiteral("destructive"),
-                            QStringLiteral("personal"),
-                            QStringLiteral("mcp.tool:") + toolName,
-                            QStringLiteral("Trusted UI approval required for destructive merge"),
-                            arguments,
-                        });
+                        GateChallengeRequest chReq;
+                        chReq.tier = GateTier::ExceptionGate;
+                        chReq.actionKind = toolName;
+                        chReq.riskClass = QStringLiteral("destructive");
+                        chReq.contextId = QStringLiteral("personal");
+                        chReq.scope = QStringLiteral("mcp.tool:") + toolName;
+                        chReq.summary = QStringLiteral("Trusted UI approval required for destructive merge");
+                        chReq.payload = arguments;
+                        chReq.originApp = self->m_identity.appId;
+                        chReq.targetApp = self->m_identity.appId;
+                        const GateChallenge ch = self->m_gate->createChallenge(chReq);
                         emit self->exceptionGateTriggered(ch.challengeId, toolName, arguments);
                         complete(formatAsyncPayload({
                             {QStringLiteral("ok"), false},
@@ -305,6 +311,14 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
                 });
                 timeoutTimer->start(15000);
 
+                // The gate has authorized this call. Latch before any external
+                // work can yield to another request on the same principal.
+                if (ctx.taintLatch && (toolName == QLatin1String("bezz_vault_pull")
+                    || toolName == QLatin1String("bezz_playlist_link_accept")
+                    || toolName == QLatin1String("bezz_playlist_link_sync"))) {
+                    ctx.taintLatch->observe(ContextTaintLevel::EphemeralRemote, toolName,
+                                            QStringLiteral("external:mcp-batch-sync"));
+                }
                 self->m_handler(toolName, arguments, [state, serverGuard, stopToken, timeoutTimer](const QJsonObject &res) {
                     if (timeoutTimer) {
                         timeoutTimer->stop();
@@ -323,10 +337,9 @@ void McpLoopbackServer::setTools(const QJsonArray &toolSpecs) {
 }
 
 bool McpLoopbackServer::start() {
-    // SECURITY DEFAULT: Do not bind 127.0.0.1 TCP loopback unless explicitly opted in.
-    if (m_identity.readEnv(QStringLiteral("ENABLE_LOOPBACK_TCP")) != QLatin1String("1"))
-        return false;
-    return m_server.startLoopbackHttp(m_stateDir, m_dataDir);
+    // Only RocksDaemon supplies caller-bound taint and approval ownership.
+    // A raw Kit HTTP listener cannot safely take over when the daemon is down.
+    return false;
 }
 
 void McpLoopbackServer::stop() {

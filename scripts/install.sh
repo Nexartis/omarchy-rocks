@@ -13,7 +13,7 @@ set -euo pipefail
 
 REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/omarchy-rocks}}"
 OMARCHYKIT_REPO="${OMARCHYKIT_REPO:-Nexartis/omarchy-kit}"
-OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.3.2}"
+OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.4.0}"
 RELEASE_BASE="${OMARCHY_ROCKS_RELEASE_BASE:-${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0
@@ -260,7 +260,7 @@ find_installed_omarchykit_prefix() {
       if [[ -n "$ver_file" ]]; then
         pkg_ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$ver_file" | head -n1)"
         case "$pkg_ver" in
-          0.0.*|0.1.*|0.2.*|0.3.0|0.3.1|0.3.0-*|0.3.1-*) continue ;;
+          0.0.*|0.1.*|0.2.*|0.3.*) continue ;;
         esac
       fi
       printf '%s\n' "$cand"

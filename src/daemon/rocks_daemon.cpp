@@ -35,6 +35,22 @@ using namespace OmarchyKit::AgentMesh;
 using namespace OmarchyKit::Core;
 using namespace OmarchyKit::Crypto;
 
+// The UI directly executes these two legacy destructive actions. Every
+// other MCP challenge returns its result through the original caller.
+bool requiresMcpRetry(const QString &tool) {
+    return tool != QLatin1String("bezz_remove_channel") && tool != QLatin1String("bezz_merge_playlists");
+}
+
+bool requiresHttpSession(const QString &tool) {
+    static const QSet<QString> tools{
+        QStringLiteral("bezz_publish_playlist"), QStringLiteral("bezz_vault_send"),
+        QStringLiteral("bezz_vault_pull"), QStringLiteral("bezz_playlist_link_create"),
+        QStringLiteral("bezz_playlist_link_accept"), QStringLiteral("bezz_playlist_link_sync"),
+        QStringLiteral("bezz_playlist_link_revoke"),
+    };
+    return tools.contains(tool);
+}
+
 QString readHostBootId() {
     QFile f(QStringLiteral("/proc/sys/kernel/random/boot_id"));
     if (f.open(QIODevice::ReadOnly)) {
@@ -175,8 +191,13 @@ bool RocksDaemon::acquireSingleOwnerLock(QString *errorOut) {
                                    .arg(::getpid())
                                    .arg(QDateTime::currentDateTimeUtc().toString(Qt::ISODate))
                                    .toUtf8();
-    if (::ftruncate(fd, 0) == 0)
-        (void)::pwrite(fd, pidInfo.constData(), static_cast<size_t>(pidInfo.size()), 0);
+    if (::ftruncate(fd, 0) == 0) {
+        const ssize_t written = ::pwrite(fd, pidInfo.constData(), static_cast<size_t>(pidInfo.size()), 0);
+        if (written != pidInfo.size()) {
+            qWarning("RocksDaemon: failed to write PID metadata to daemon.lock (%s)",
+                     written < 0 ? std::strerror(errno) : "short write");
+        }
+    }
 
     m_lockFd = fd;
     return true;
@@ -274,6 +295,23 @@ bool RocksDaemon::start(const RocksDaemonOptions &options, QString *errorOut) {
     m_admissionStore = std::make_unique<PeerAdmissionPolicyStore>(&m_store);
     m_actionGate = std::make_unique<ActionGate>(&m_store, m_signer.get());
     m_mcpServer = std::make_unique<McpServer>(m_identity.toKitIdentity(), &m_store, m_actionGate.get(), this);
+    m_mcpServer->setRuntimeGrantStore(m_grantStore.get());
+    {
+        const QString localDid = m_signer->signerDid();
+        const QString localEdPub = m_signer->ed25519PubkeyB64();
+        const QByteArray localMlDsaPub = m_deviceIdentity->mlDsa65PublicKeyPem();
+        m_mcpServer->setDelegationKeyResolver(
+            [localDid, localEdPub, localMlDsaPub](const QString &delegatorDid) -> OmarchyKit::Crypto::PinnedSignerKey {
+                OmarchyKit::Crypto::PinnedSignerKey key;
+                if (!localDid.isEmpty() && delegatorDid == localDid) {
+                    key.found = true;
+                    key.ed25519PubkeyB64 = localEdPub;
+                    key.mlDsa65PubPem = localMlDsaPub;
+                }
+                return key;
+            },
+            QStringLiteral("omarchy-rocks"));
+    }
 
     m_acpSocketPath = m_options.runtimeDir + QStringLiteral("/acp.sock");
     m_mcpSocketPath = m_options.runtimeDir + QStringLiteral("/mcp.sock");
@@ -423,6 +461,7 @@ void RocksDaemon::stop() {
         m_mcpServer.reset();
     }
     m_pendingGates.clear();
+    m_approvedMcpRetries.clear();
     m_pendingElicitations.clear();
     {
         std::lock_guard<std::mutex> lock(m_sessionOwnersMutex);
@@ -758,22 +797,46 @@ bool RocksDaemon::isCapabilityPermittedByGrant(const QStringList &grantCaps, con
 }
 
 void RocksDaemon::recordMcpSideEffects(const QString &toolName, const QJsonObject &args,
-                                        const QJsonObject &rpcResponse, const QString &callerId) {
-    const QJsonObject resObj = rpcResponse.value(QStringLiteral("result")).toObject();
-    const QJsonArray content = resObj.value(QStringLiteral("content")).toArray();
+                                        QJsonObject &rpcResponse, const QString &callerId, const QString &sessionId) {
+    QJsonObject resObj = rpcResponse.value(QStringLiteral("result")).toObject();
+    QJsonArray content = resObj.value(QStringLiteral("content")).toArray();
     if (!content.isEmpty()) {
         const QJsonDocument payloadDoc = QJsonDocument::fromJson(content.first().toObject().value(QStringLiteral("text")).toString().toUtf8());
         if (payloadDoc.isObject()) {
-            const QJsonObject payload = payloadDoc.object();
+            QJsonObject payload = payloadDoc.object();
             if (payload.value(QStringLiteral("error")).toString() == QLatin1String("exception_gate_required")) {
                 const QString cid = payload.value(QStringLiteral("challenge_id")).toString();
-                if (!cid.isEmpty()) {
+                const auto challenge = m_actionGate->getChallenge(cid);
+                if (challenge && challenge->status == QLatin1String("pending") && challenge->actionKind == toolName
+                    && !m_pendingGates.contains(cid)) {
                     PendingGateRecord rec;
                     rec.challengeId = cid;
                     rec.toolName = toolName;
                     rec.arguments = args;
                     rec.summary = QStringLiteral("Approve destructive action %1").arg(toolName);
-                    rec.createdAtMs = QDateTime::currentMSecsSinceEpoch();
+                    rec.createdAtMs = challenge->createdAtMs;
+                    if (requiresMcpRetry(toolName)) {
+                        // A normally stateless read can become gated by taint.
+                        // Do not present an approval with no bound HTTP owner.
+                        if (callerId == QLatin1String("http-bearer") || callerId.startsWith(QLatin1String("session:"))) {
+                            std::lock_guard<std::mutex> lock(m_sessionOwnersMutex);
+                            if (sessionId.isEmpty() || m_mcpSessionOwners.value(sessionId) != callerId) {
+                                rpcResponse = makeJsonRpcError(rpcResponse.value(QStringLiteral("id")),
+                                    kJsonRpcAccessDenied, QStringLiteral("mcp_session_required"));
+                                return;
+                            }
+                        }
+                        rec.retryCaller = callerId;
+                        rec.retrySession = sessionId;
+                        rec.expiresAtMs = challenge->expiresAtMs;
+                        payload.insert(QStringLiteral("retry_after_approval"), true);
+                        payload.insert(QStringLiteral("retry_meta_field"), QStringLiteral("io.omarchy/exceptionGateChallengeId"));
+                        QJsonObject item = content.first().toObject();
+                        item.insert(QStringLiteral("text"), QString::fromUtf8(QJsonDocument(payload).toJson(QJsonDocument::Compact)));
+                        content[0] = item;
+                        resObj.insert(QStringLiteral("content"), content);
+                        rpcResponse.insert(QStringLiteral("result"), resObj);
+                    }
                     m_pendingGates.insert(cid, rec);
                     emit pendingExceptionGatesChanged();
                 }
@@ -823,15 +886,15 @@ QJsonObject RocksDaemon::dispatchMcpRpc(
     const QString &protocolHeader,
     const QString &sessionHeader
 ) {
-    QJsonObject syncResp;
+    auto syncResp = std::make_shared<QJsonObject>();
     dispatchMcpRpcAsync(
         request,
         peer,
-        [&syncResp](const QJsonObject &resp) { syncResp = resp; },
+        [syncResp](const QJsonObject &resp) { *syncResp = resp; },
         {},
         protocolHeader,
         sessionHeader);
-    return syncResp;
+    return *syncResp;
 }
 
 void RocksDaemon::dispatchMcpRpcAsync(
@@ -1077,8 +1140,50 @@ void RocksDaemon::dispatchMcpRpcAsync(
     const QString toolName = params.value(QStringLiteral("name")).toString().trimmed();
     const QJsonObject toolArgs = params.value(QStringLiteral("arguments")).toObject();
     const QString callerId = ctx.callerId;
+    const QString approvedId = McpLoopbackServer::extractApprovedChallengeId(params);
+    QJsonObject dispatchRequest = request;
+    if (method == QLatin1String("tools/call") && requiresMcpRetry(toolName)) {
+        // Stateless reads remain available until an approval is needed.
+        if (isLoopbackBearer && (requiresHttpSession(toolName) || !approvedId.isEmpty())) {
+            bool owned = false;
+            {
+                std::lock_guard<std::mutex> lock(m_sessionOwnersMutex);
+                owned = !effSess.isEmpty() && m_mcpSessionOwners.value(effSess) == callerId;
+            }
+            if (!owned) {
+                finish(makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("mcp_session_required")));
+                return;
+            }
+        }
+        const qint64 now = QDateTime::currentMSecsSinceEpoch();
+        for (auto it = m_approvedMcpRetries.begin(); it != m_approvedMcpRetries.end();) {
+            if (it->expiresAtMs <= now)
+                it = m_approvedMcpRetries.erase(it);
+            else
+                ++it;
+        }
+        if (!approvedId.isEmpty()) {
+            const auto it = m_approvedMcpRetries.find(approvedId);
+            if (it == m_approvedMcpRetries.end() || it->retryCaller != callerId || it->retrySession != effSess
+                || it->toolName != toolName || it->arguments != toolArgs) {
+                finish(makeJsonRpcError(id, kJsonRpcAccessDenied, QStringLiteral("approved_retry_required")));
+                return;
+            }
+            // Kit must redeem this exact exception before invoking the handler.
+            // A second grant must never substitute for single-use redemption.
+            QJsonObject retryMeta = meta;
+            retryMeta.remove(QString::fromLatin1(kMcpMetaAuthorityGrantChain));
+            QJsonObject retryParams = params;
+            retryParams.insert(QStringLiteral("_meta"), retryMeta);
+            dispatchRequest.insert(QStringLiteral("params"), retryParams);
+            m_approvedMcpRetries.erase(it);
+        }
+    }
     // Latch session TaintLatch synchronously PRE-DISPATCH whenever an open-world external
     // read tool is invoked so concurrent/async calls cannot race past prompt-injection defenses.
+    // Tier 1 SessionBatchGrant external tools (`bezz_vault_pull`, `bezz_playlist_link_accept`,
+    // `bezz_playlist_link_sync`) latch post-gate once authorized so they do not self-taint before
+    // their own SessionBatchGrant check.
     if (method == QLatin1String("tools/call") && ctx.taintLatch) {
         static const QSet<QString> kTaintingExternalTools{
             QStringLiteral("bezz_search_sources"),
@@ -1086,9 +1191,6 @@ void RocksDaemon::dispatchMcpRpcAsync(
             QStringLiteral("bezz_import_community_playlist"),
             QStringLiteral("bezz_monitor_community_feed"),
             QStringLiteral("bezz_expand_playlist"),
-            QStringLiteral("bezz_vault_pull"),
-            QStringLiteral("bezz_playlist_link_accept"),
-            QStringLiteral("bezz_playlist_link_sync"),
         };
         if (kTaintingExternalTools.contains(toolName)) {
             ctx.taintLatch->observe(
@@ -1116,12 +1218,11 @@ void RocksDaemon::dispatchMcpRpcAsync(
                     Qt::QueuedConnection);
             }));
     }
-    const McpLoopbackServer::ScopedApprovedChallengeId challengeScope(
-        McpLoopbackServer::extractApprovedChallengeId(params));
+    const McpLoopbackServer::ScopedApprovedChallengeId challengeScope(approvedId);
     m_mcpServer->handleJsonRpcAsync(
-        request,
+        dispatchRequest,
         ctx,
-        [self, method, toolName, toolArgs, callerId, isLoopbackBearer, cancelBridge, taintLatch = ctx.taintLatch, respond = std::move(respond)](const QJsonObject &resp) mutable {
+        [self, method, toolName, toolArgs, callerId, effSess, isLoopbackBearer, cancelBridge, respond = std::move(respond)](QJsonObject resp) mutable {
             cancelBridge.reset();
             if (self && method == QLatin1String("initialize") && !resp.contains(QStringLiteral("error"))) {
                 const QString newSid = resp.value(QStringLiteral("result"))
@@ -1136,9 +1237,8 @@ void RocksDaemon::dispatchMcpRpcAsync(
                     self->m_mcpSessionOwners.insert(newSid, owner);
                 }
             }
-            if (self && method == QLatin1String("tools/call")) {
-                self->recordMcpSideEffects(toolName, toolArgs, resp, callerId);
-            }
+            if (self && self->isRunning() && method == QLatin1String("tools/call"))
+                self->recordMcpSideEffects(toolName, toolArgs, resp, callerId, effSess);
             if (respond)
                 respond(resp);
         },
@@ -1309,8 +1409,12 @@ QJsonObject RocksDaemon::handleGrantsRevoke(const QJsonValue &id, const QJsonObj
 }
 
 QJsonObject RocksDaemon::handleGrantsList(const QJsonValue &id, const QJsonObject &params) {
-    const bool includeRevoked = params.value(QStringLiteral("include_revoked")).toBool(true);
-    const auto list = m_grantStore->listGrants(includeRevoked, params.value(QStringLiteral("limit")).toInt(100));
+    const bool includeRevoked = params.value(QStringLiteral("include_revoked")).toBool(false);
+    const bool includeExpired = params.value(QStringLiteral("include_expired")).toBool(false);
+    const auto list = m_grantStore->listGrants(
+        includeRevoked,
+        params.value(QStringLiteral("limit")).toInt(100),
+        includeExpired);
     QJsonArray arr;
     for (const auto &g : list)
         arr.append(g.toJson());
@@ -1344,7 +1448,27 @@ QJsonObject RocksDaemon::handleGateChallenge(const QJsonValue &id, const QJsonOb
     req.scope = params.value(QStringLiteral("scope")).toString();
     req.summary = params.value(QStringLiteral("summary")).toString();
     req.payload = params.value(QStringLiteral("payload")).toObject();
+    if (params.contains(QStringLiteral("ttl_ms")))
+        req.ttlMs = params.value(QStringLiteral("ttl_ms")).toInteger(ActionGate::kDefaultChallengeTtlMs);
+    req.maxOps = params.value(QStringLiteral("max_ops")).toInt(0);
+    for (const QJsonValue &sv : params.value(QStringLiteral("scopes")).toArray()) {
+        const QString s = sv.toString().trimmed();
+        if (!s.isEmpty())
+            req.scopes.append(s);
+    }
+    req.audience = params.value(QStringLiteral("audience")).toString().trimmed();
+    req.txnContextHash = params.value(QStringLiteral("txn_context_hash")).toString().trimmed();
+    req.originApp = params.value(QStringLiteral("origin_app")).toString().trimmed();
+    req.targetApp = params.value(QStringLiteral("target_app")).toString().trimmed();
 
+    if (req.actionKind == QLatin1String("bezz_publish_playlist"))
+        return makeJsonRpcError(id, kJsonRpcInvalidParams, QStringLiteral("mcp_request_required"));
+    // gate.challenge belongs to this daemon. Mesh approvals must originate on the
+    // mesh service, which owns its own single-use nonce and signed handback.
+    if ((!req.originApp.isEmpty() && req.originApp != m_identity.appId)
+        || (!req.targetApp.isEmpty() && req.targetApp != m_identity.appId)
+        || params.value(QStringLiteral("route_via_mesh")).toBool())
+        return makeJsonRpcError(id, kJsonRpcInvalidParams, QStringLiteral("local_gate_forwarding_unsupported"));
     const GateChallenge ch = m_actionGate->createChallenge(req);
     PendingGateRecord rec;
     rec.challengeId = ch.challengeId;
@@ -1368,15 +1492,39 @@ QJsonObject RocksDaemon::handleGateResolve(const QJsonValue &id, const QJsonObje
     else if (dec == QLatin1String("cancel"))
         act = GateResolutionAction::Cancel;
 
-    const GateVerdict v = m_actionGate->resolveExceptionGate(cid, nonce, act, peer, authMethod);
-    if (!v.ok)
-        return makeJsonRpcError(id, kJsonRpcAccessDenied, v.errorCode, v.toJson());
+    const auto existing = m_actionGate->getChallenge(cid);
+    const GateVerdict v = (existing.has_value() && existing->tier == GateTier::SessionBatchGrant)
+                              ? m_actionGate->resolveSessionBatchGrant(cid, nonce, act, peer, authMethod, /*allowCliOptIn=*/false)
+                              : m_actionGate->resolveExceptionGate(cid, nonce, act, peer, authMethod);
+    if (!v.ok) {
+        // Kit persists expiration during resolution. Drop only terminal
+        // challenges and retain retryable failures such as an early click.
+        const auto current = m_actionGate->getChallenge(cid);
+        const bool terminal = !current || current->status != QLatin1String("pending");
+        if (terminal && m_pendingGates.remove(cid))
+            emit pendingExceptionGatesChanged();
+        QJsonObject details = v.toJson();
+        details.insert(QStringLiteral("terminal"), terminal);
+        return makeJsonRpcError(id, kJsonRpcAccessDenied, v.errorCode, details);
+    }
 
     QJsonObject out = v.toJson();
     if (m_pendingGates.contains(cid)) {
         const PendingGateRecord rec = m_pendingGates.take(cid);
-        if (v.allowed && m_deferredToolExecutor && !rec.toolName.isEmpty())
-            out.insert(QStringLiteral("execution"), m_deferredToolExecutor(rec.toolName, rec.arguments));
+        if (v.allowed && !rec.retryCaller.isEmpty()) {
+            m_approvedMcpRetries.insert(cid, rec);
+            out.insert(QStringLiteral("retry_required"), true);
+            out.insert(QStringLiteral("retry_meta_field"), QStringLiteral("io.omarchy/exceptionGateChallengeId"));
+        } else if (v.allowed && existing && existing->tier == GateTier::ExceptionGate
+                   && m_deferredToolExecutor && !rec.toolName.isEmpty()) {
+            if (!m_actionGate->checkMcpToolCallSpoofGuard(
+                    GateTier::ExceptionGate, rec.toolName, rec.arguments, peer, cid, v.proposalDigest).allowed) {
+                out.insert(QStringLiteral("execution"), QJsonObject{
+                    {QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("gate_redemption_failed")}});
+            } else {
+                out.insert(QStringLiteral("execution"), m_deferredToolExecutor(rec.toolName, rec.arguments));
+            }
+        }
         emit pendingExceptionGatesChanged();
     }
     return makeJsonRpcResult(id, out);

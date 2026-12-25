@@ -2,8 +2,13 @@
 #include "agent/playlist_review.h"
 #include "playlist_codec.h"
 
+#include <omarchy_kit/agent_mesh/peer_admission_policy.hpp>
+#include <omarchy_kit/agent_mesh/playlist_review_trust.hpp>
 #include <omarchy_kit/agent_mesh/privacy_shield_lock.hpp>
+#include <omarchy_kit/agent_mesh/runtime_grant_store.hpp>
+#include <omarchy_kit/agent_mesh/sqlite_store.hpp>
 #include <omarchy_kit/crypto/playlist_handoff_wire.hpp>
+#include <omarchy_kit/crypto/receipt_signer.hpp>
 
 #include <QCryptographicHash>
 #include <QDir>
@@ -667,6 +672,103 @@ private slots:
             QVERIFY(cli.exitCode() != 0);
             QVERIFY(files.isEmpty());
         }
+    }
+
+    void kit04BatchReviewTrustAndRevocation() {
+        using namespace OmarchyKit::AgentMesh;
+        using namespace OmarchyKit::Core;
+        using namespace OmarchyKit::Crypto;
+
+        QTemporaryDir tmp;
+        QVERIFY(tmp.isValid());
+        const QString lockDir = tmp.filePath(QStringLiteral("locks"));
+        QVERIFY(QDir().mkpath(lockDir));
+        QVERIFY(::chmod(QFile::encodeName(lockDir).constData(), 0700) == 0);
+
+        QString err;
+        const auto proposal = freeze(sample, minute, err);
+        QVERIFY2(proposal.has_value(), qPrintable(err));
+
+        SqliteStore store;
+        SqliteStoreOpenOptions dbOpts;
+        dbOpts.dbPath = QStringLiteral(":memory:");
+        dbOpts.contextId = QStringLiteral("personal");
+        dbOpts.privacyTier = PrivacyTier::Standard;
+        const auto opened = store.open(dbOpts);
+        QVERIFY2(opened.ok, qPrintable(opened.message));
+
+        RuntimeGrantStore grants(&store);
+        PeerAdmissionPolicyStore policies(&store);
+
+        const ReceiptSigner issuer = ReceiptSigner::generateEphemeral(QStringLiteral("did:omarchy:rocks:issuer"));
+        QByteArray peerMlDsaPubPem;
+        const ReceiptSigner peer = ReceiptSigner::generateEphemeral(
+            QStringLiteral("did:omarchy:squircle:nabu"),
+            QStringLiteral("omarchy:ephemeral"),
+            /*withMlDsa65=*/true,
+            &peerMlDsaPubPem);
+
+        PeerAdmissionPolicy pol;
+        pol.peerDid = peer.signerDid();
+        pol.contextId = QStringLiteral("personal");
+        pol.admitKinds = {QStringLiteral("playlist_handoff")};
+        pol.maxInboundTier = PrivacyTier::Standard;
+        pol.memoryAdmissionMode = MemoryAdmissionMode::QuarantineUntrusted;
+        pol.enabled = true;
+        QVERIFY(policies.upsertPolicy(pol));
+
+        ReviewContext ctx;
+        ctx.peerDid = peer.signerDid();
+        ctx.peerKeyB64 = peer.ed25519PubkeyB64();
+        ctx.peerMlDsa65PubPem = peerMlDsaPubPem;
+        ctx.issuerDid = issuer.signerDid();
+        ctx.issuerKeyB64 = issuer.ed25519PubkeyB64();
+        ctx.operatorId = QStringLiteral("op_1");
+        ctx.contextId = QStringLiteral("personal");
+        ctx.lockDir = lockDir;
+        ctx.exportSha256 = proposal->sha256;
+        ctx.itemId = QStringLiteral("item_1");
+        ctx.playlistRevision = 1;
+        ctx.sameHost = true;
+        ctx.contextVisible = true;
+        ctx.hostTier = PrivacyTier::Standard;
+        ctx.threadTier = PrivacyTier::Standard;
+        ctx.messageTier = PrivacyTier::Standard;
+
+        QString trustErr;
+        const auto grant = mintReviewGrant(
+            proposal->canonical,
+            ctx,
+            {ReviewOperation::LoadAndOpenProject, ReviewOperation::UndoBatch},
+            grants,
+            issuer,
+            600000,
+            &trustErr);
+        QVERIFY2(grant.has_value(), qPrintable(trustErr));
+
+        const auto openReceipt = signReviewOperation(
+            proposal->canonical, ctx, *grant, ReviewOperation::LoadAndOpenProject, peer, &trustErr);
+        QVERIFY2(openReceipt.has_value(), qPrintable(trustErr));
+        const auto openAccess = verifyReviewOperation(
+            proposal->canonical, ctx, grant->grantId, ReviewOperation::LoadAndOpenProject,
+            *openReceipt, policies, grants, &trustErr);
+        QVERIFY2(openAccess.has_value(), qPrintable(trustErr));
+        QCOMPARE(openAccess->grantId, grant->grantId);
+
+        const auto undoReceipt = signReviewOperation(
+            proposal->canonical, ctx, *grant, ReviewOperation::UndoBatch, peer, &trustErr);
+        QVERIFY2(undoReceipt.has_value(), qPrintable(trustErr));
+        const auto undoAccess = verifyReviewOperation(
+            proposal->canonical, ctx, grant->grantId, ReviewOperation::UndoBatch,
+            *undoReceipt, policies, grants, &trustErr);
+        QVERIFY2(undoAccess.has_value(), qPrintable(trustErr));
+
+        // Revoking the grant fails closed immediately on subsequent verification!
+        QVERIFY(grants.revokeGrant(grant->grantId, QStringLiteral("operator_revoked"), &issuer).ok);
+        const auto afterRevoke = verifyReviewOperation(
+            proposal->canonical, ctx, grant->grantId, ReviewOperation::LoadAndOpenProject,
+            *openReceipt, policies, grants, &trustErr);
+        QVERIFY(!afterRevoke.has_value());
     }
 };
 

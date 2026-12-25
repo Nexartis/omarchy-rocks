@@ -1663,7 +1663,7 @@ Item {
         opacity: (!backend.playbackRequested && !root.minimalMode && !root.fullscreenMode && !root.compactShell) ? 1.0 : 0.0
         visible: opacity > 0.01
         Behavior on opacity { NumberAnimation { duration: Tokens.durationFast; easing.type: Easing.OutCubic } }
-        readonly property int safeMargin: width < 520 ? 18 : 28
+        readonly property int safeMargin: width < 300 ? 12 : (width < 520 ? 18 : 28)
         contentWidth: heroOverlay.width
         contentHeight: root.videoInHome
                        ? heroOverlay.height
@@ -1674,7 +1674,8 @@ Item {
 
         ColumnLayout {
             id: heroCol
-            x: (heroOverlay.width - width) / 2
+            objectName: "heroCol"
+            x: Math.max(0, (heroOverlay.width - width) / 2)
             y: {
                 if (root.videoInHome)
                     return Math.max(root.tvY + root.tvH + 14, heroOverlay.height - implicitHeight - (root.tightTile ? 14 : 24))
@@ -1683,7 +1684,7 @@ Item {
                        ? topFloor
                        : Math.max(topFloor, heroOverlay.height - implicitHeight - (root.portraitLike ? 24 : 36))
             }
-            width: Math.min(Tokens.px(940), Math.max(260, heroOverlay.width - heroOverlay.safeMargin * 2))
+            width: Math.max(0, Math.min(Tokens.px(940), heroOverlay.width - heroOverlay.safeMargin * 2))
             spacing: root.videoInHome ? (root.tightTile ? 8 : 12) : (root.tightTile ? Tokens.spaceMd : Tokens.spaceLg)
             LayoutMirroring.enabled: root.rightToLeft
             LayoutMirroring.childrenInherit: true
@@ -1694,7 +1695,7 @@ Item {
                 spacing: Tokens.spaceSm
 
                 Item {
-                    implicitWidth: Tokens.px(root.videoInHome ? 132 : 168)
+                    implicitWidth: Math.min(heroCol.width, Tokens.px(root.videoInHome ? 132 : 168))
                     implicitHeight: Tokens.px(root.videoInHome ? 23 : 29)
 
                     Image {
@@ -1721,6 +1722,7 @@ Item {
                     visible: (!root.videoInHome && backend.liveOnAir) || (root.videoInHome && backend.currentLive)
                     text: root.videoInHome ? qsTr("NOW PLAYING · LIVE") : qsTr("NOW STREAMING")
                     variant: "live"
+                    maxWidth: heroCol.width
                     pulsing: root.videoInHome ? root.isPlaying : backend.liveOnAir
                 }
             }
@@ -1733,15 +1735,18 @@ Item {
                 spacing: root.tightTile ? 6 : 10
 
                 Text {
+                    objectName: "heroStageHeadline"
                     Layout.fillWidth: true
                     text: skin.heroHeadline.toUpperCase()
                     font.family: skin.displayFamily
-                    font.pixelSize: Math.round(Math.max(28, Math.min(58, heroCol.width * (root.portraitLike ? 0.090 : 0.062))) * Math.min(1.22, Tokens.uiScale))
+                    font.pixelSize: Math.round(Math.max(heroCol.width < 240 ? 18 : 28,
+                                                        Math.min(58, heroCol.width * (heroCol.width < 240 ? 0.11 : (root.portraitLike ? 0.090 : 0.062))))
+                                               * Math.min(1.22, Tokens.uiScale))
                     font.weight: Font.ExtraBold
-                    font.letterSpacing: -1.4
+                    font.letterSpacing: heroCol.width < 240 ? -0.6 : -1.4
                     lineHeight: 0.94
                     color: theme.foreground
-                    wrapMode: Text.WordWrap
+                    wrapMode: Text.Wrap
                 }
 
                 Text {

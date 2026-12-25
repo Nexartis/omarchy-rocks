@@ -26,7 +26,7 @@ endif()
 
 # Resolve OmarchyKit cleanly:
 #   1. Explicit OMARCHYKIT_SOURCE_DIR (if provided)
-#   2. Installed CMake package via find_package(OmarchyKit 0.3 CONFIG QUIET COMPONENTS ...)
+#   2. Installed CMake package via find_package(OmarchyKit 0.4 CONFIG QUIET COMPONENTS ...)
 #   3. Sibling ../omarchy-kit (or monorepo ../../omarchy-kit) checkout
 set(_omarchykit_src_dir "")
 if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
@@ -38,7 +38,7 @@ if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
 endif()
 
 if(NOT _omarchykit_src_dir)
-  find_package(OmarchyKit 0.3 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+  find_package(OmarchyKit 0.4 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlaylistReviewTrust PlatformGui UI)
   if(NOT OmarchyKit_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit/CMakeLists.txt")
       get_filename_component(_omarchykit_src_dir "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit" ABSOLUTE)
@@ -59,7 +59,7 @@ if(_omarchykit_src_dir)
   endif()
   add_subdirectory("${_omarchykit_src_dir}" "${CMAKE_CURRENT_BINARY_DIR}/omarchy-kit-build" EXCLUDE_FROM_ALL)
 elseif(NOT OmarchyKit_FOUND)
-  find_package(OmarchyKit 0.3 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlatformGui UI)
+  find_package(OmarchyKit 0.4 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlaylistReviewTrust PlatformGui UI)
 endif()
 
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
@@ -233,8 +233,8 @@ if(OMARCHY_ROCKS_TEST_PLAYLIST_TOOL)
 endif()
 
 include(GNUInstallDirs)
-# Keep the default app compatible with the stable Kit pin until it bundles the v1 codec.
-option(OMARCHY_ROCKS_BUILD_REVIEW "Build offline Bezz playlist review (Linux, Kit playlist v1)" OFF)
+# Offline Bezz playlist review (Linux, Kit 0.4 playlist v1 codec & trust verifier).
+option(OMARCHY_ROCKS_BUILD_REVIEW "Build offline Bezz playlist review (Linux, Kit playlist v1)" ON)
 if(OMARCHY_ROCKS_BUILD_REVIEW)
   if(_omarchykit_src_dir AND NOT EXISTS "${_omarchykit_src_dir}/include/omarchy_kit/crypto/playlist_handoff_wire.hpp")
     message(FATAL_ERROR "OMARCHY_ROCKS_BUILD_REVIEW requires a Kit checkout with playlist_handoff_wire.hpp")
@@ -257,7 +257,7 @@ if(OMARCHY_ROCKS_BUILD_REVIEW)
     REVIEW_BIN="$<TARGET_FILE:omarchy-rocks-review>"
     REVIEW_MEDIA="${CMAKE_CURRENT_SOURCE_DIR}/assets/preroll/bezz-booth-decks.mp4")
   add_dependencies(omarchy_rocks_review_tests omarchy-rocks-review)
-  target_link_libraries(omarchy_rocks_review_tests PRIVATE omarchy_rocks_review Qt6::Test Qt6::Network ZLIB::ZLIB util)
+  target_link_libraries(omarchy_rocks_review_tests PRIVATE omarchy_rocks_review OmarchyKit::PlaylistReviewTrust Qt6::Test Qt6::Network ZLIB::ZLIB util)
   omarchy_rocks_apply_hardening(omarchy_rocks_review_tests)
   add_test(NAME omarchy_rocks_review_tests COMMAND omarchy_rocks_review_tests)
   set_tests_properties(omarchy_rocks_review_tests PROPERTIES TIMEOUT 90)
