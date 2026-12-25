@@ -2087,6 +2087,25 @@ private slots:
                  "Bezz close button overflows right edge of BezzRail");
         QVERIFY2(bezzSendBtn->mapToItem(bezzRail, QPointF(bezzSendBtn->width(), 0)).x() <= bezzRail->width() + 1.0,
                  "Bezz send button overflows right edge of BezzRail");
+        auto *stageViewport = window->findChild<QQuickItem *>("videoViewport");
+        auto *drawerSlot = window->findChild<QQuickItem *>("rightPanelSlot");
+        auto *heroCol = window->findChild<QQuickItem *>("heroCol");
+        auto *heroStageHeadline = window->findChild<QQuickItem *>("heroStageHeadline");
+        QVERIFY(stageViewport && drawerSlot && heroCol && heroStageHeadline);
+        QTRY_VERIFY2(drawerSlot->isVisible() && drawerSlot->width() >= 250.0
+                         && stageViewport->width() <= 210.0,
+                     "Stage viewport did not settle for open drawer at 460x380");
+        QTRY_VERIFY2(heroCol->width() > 0.0 && heroCol->width() <= stageViewport->width() + 0.5,
+                     "Hero column overflows stage viewport at 460x380 with drawer open");
+        QTRY_VERIFY2(heroStageHeadline->property("paintedWidth").toDouble() > 0.0,
+                     "Stage headline did not render at 460x380");
+        QVERIFY2(heroStageHeadline->mapToItem(stageViewport, QPointF(0, 0)).x() >= -0.5,
+                 "Stage headline clips left edge at 460x380 with drawer open");
+        QVERIFY2(heroStageHeadline->mapToItem(stageViewport, QPointF(heroStageHeadline->width(), 0)).x()
+                     <= stageViewport->width() + 0.5,
+                 "Stage headline clips behind drawer at 460x380");
+        QVERIFY2(heroStageHeadline->property("paintedWidth").toDouble() <= heroCol->width() + 1.0,
+                 "Stage headline painted text overflows hero column at 460x380");
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("bezzOpen").toBool());
 
