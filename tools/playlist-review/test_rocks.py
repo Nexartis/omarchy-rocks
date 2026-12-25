@@ -311,6 +311,18 @@ class Private(unittest.TestCase):
         with self.assertRaisesRegex(rocks.Stop, "bundle_mismatch"):
             rocks.preview(self.plan, path)
 
+    def test_playback_confirmation(self):
+        state = {"currentChannelId": "a", "playbackRequested": True, "playing": False}
+        proof = {"playbackUnchanged": True}
+        self.assertTrue(rocks.playback_unchanged(state, state, {}))
+        self.assertTrue(rocks.playback_unchanged({}, {}, proof))
+        self.assertFalse(rocks.playback_unchanged({}, {}, {}))
+        self.assertFalse(rocks.playback_unchanged(state, {}, proof))
+        self.assertFalse(
+            rocks.playback_unchanged(state, state | {"playing": True}, proof)
+        )
+        self.assertFalse(rocks.playback_unchanged({}, {}, {"playbackUnchanged": False}))
+
     def test_isolated_stock(self):
         with self.fake_profile_daemon() as client:
             self.assertFalse(rocks.active("status", None)["guiOwner"])
@@ -336,15 +348,44 @@ class Private(unittest.TestCase):
             with self.assertRaisesRegex(rocks.Stop, "use_import"):
                 rocks.create(self.plan, client, state)
             self.assertEqual(rocks.catalog(), initial)
-            # Supply the explicit local scope only in this disposable profile.
-            owner = self.root / ".local/bin/omarchy-rocks"
-            owner.parent.mkdir(parents=True)
-            owner.symlink_to(BIN)
-            (self.cfg / "agent-os-consent.json").write_bytes(
-                rocks.encode(
-                    {"decision": "granted", "scopes": {"safe_local_writes": True}}
-                )
+        # Only the local write scope is granted. Restart to load a complete Kit v1 decision.
+        owner = self.root / ".local/bin/omarchy-rocks"
+        owner.parent.mkdir(parents=True)
+        owner.symlink_to(BIN)
+        grant = {
+            "version": 1,
+            "decision": "granted",
+            "defaultMode": "codrive",
+            "preferredHarness": "curator",
+            "preferredModel": "",
+            "scopes": {
+                "os_agent_acp": False,
+                "external_mcp_register": False,
+                "live_telemetry_spotlight": False,
+                "safe_local_writes": True,
+            },
+            "mcpServerName": "omarchy-rocks",
+            "mcpRegistered": False,
+            "updatedAt": "2026-12-24T00:00:00Z",
+        }
+        consent_path = self.cfg / "agent-os-consent.json"
+        consent_path.write_bytes(rocks.encode(grant))
+        consent_path.chmod(0o600)
+        with self.fake_profile_daemon() as client:
+            state = client.tool("bezz_get_state")
+            self.assertNotIn("watchHistory", state)
+            self.assertNotIn("currentChannelId", state)
+            self.assertTrue(client.tool("bezz_list_channels")["savedCursorsMatch"])
+            self.assertNotIn(
+                "cursor",
+                client.tool("bezz_get_playlist", {"channelId": initial[0]["id"]}),
             )
+            rocks.CATALOG.write_bytes(
+                rocks.encode([initial[0] | {"cursor": 999}, *initial[1:]])
+            )
+            with self.assertRaisesRegex(rocks.Stop, "stale_catalog"):
+                rocks.compare_catalog(client, rocks.catalog())
+            rocks.CATALOG.write_bytes(rocks.encode(initial))
             self.assertTrue(rocks.active("status", None)["ready"])
             created = self.cli("create")
             self.assertTrue(created["ok"], created)

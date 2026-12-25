@@ -265,6 +265,10 @@ private:
     void syncManifestAndCardSummary();
     void queueExceptionGateFromActionGate(const QString &challengeId, const QString &toolName, const QJsonObject &args);
     void connectSelectedTransport();
+    bool refreshConsent();
+    void disconnectAgent(const AgentConsentRecord &record);
+    bool acceptSavedGrant(const AgentConsentRecord &record);
+    bool telemetryAllowed() const;
     void appendChat(const QString &sender, const QString &text, const QVariantMap &card = {});
     QVariantMap buildSmartChannelCard(const SmartChannel &sc, const QString &sourceNote = {}) const;
     void runLocalCurator(const QString &prompt);
@@ -297,6 +301,7 @@ private:
     bool m_startServer = true;
     int m_hostGen = 0;
     bool m_agentRequested = false;
+    quint64 m_consentGeneration = 0;
     std::shared_ptr<ProbeLifecycle> m_probeLifecycle;
     QPointer<QThread> m_probeThread;
     OmarchyHostInfo m_hostInfo;
@@ -344,7 +349,7 @@ private:
     QVariantMap m_pendingElicitation;
     bool m_pendingElicitationBusy = false;
 
-    QString m_drivingMode = QStringLiteral("codrive");
+    QString m_drivingMode = QStringLiteral("observe");
     bool m_wheelHeld = false;
     bool m_agentActedRecently = false;
     bool m_busy = false;

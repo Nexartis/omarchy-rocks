@@ -479,11 +479,8 @@ def compare_catalog(client, initial):
         ),
         "use_import",
     )
-    seen = [
-        (c["id"], c["title"])
-        for c in client.tool("bezz_list_channels")["channels"]
-        if c["kind"] == "smart"
-    ]
+    listing = client.tool("bezz_list_channels")
+    seen = [(c["id"], c["title"]) for c in listing["channels"] if c["kind"] == "smart"]
     check(seen == [(c["id"], c["title"]) for c in initial], "stale_catalog")
     fields = (
         "title",
@@ -494,17 +491,33 @@ def compare_catalog(client, initial):
         "mood",
         "tags",
         "curatorNote",
-        "cursor",
     )
     for row in initial:
         live = client.tool("bezz_get_playlist", {"channelId": row["id"]})
         check(
             live.get("channelId") == row["id"]
             and all(k in row and live.get(k) == row[k] for k in fields)
+            and "cursor" in row
+            and (
+                row["cursor"] == live["cursor"]
+                if "cursor" in live
+                else listing.get("savedCursorsMatch") is True
+            )
             and live.get("items")
             == [item | {"index": i} for i, item in enumerate(row["items"])],
             "stale_catalog",
         )
+
+
+def playback_unchanged(before, after, response):
+    # Older players expose the three fields. A private response can instead
+    # prove the effect of this write locally, without returning playback data.
+    fields = ("currentChannelId", "playbackRequested", "playing")
+    if any(k in before or k in after for k in fields):
+        return response.get("playbackUnchanged", True) is True and all(
+            k in before and k in after and before[k] == after[k] for k in fields
+        )
+    return response.get("playbackUnchanged") is True
 
 
 def create(plan, client, state, *, headless=False):
@@ -541,11 +554,7 @@ def create(plan, client, state, *, headless=False):
     check(not out["changed"], "order_changed")
     current = client.tool("bezz_get_state")
     check(
-        all(
-            current.get(k) == state.get(k)
-            for k in ("currentChannelId", "playbackRequested", "playing")
-        ),
-        "playback_changed_check_readback",
+        playback_unchanged(state, current, response), "playback_changed_check_readback"
     )
     return out | {"action": "create", "persisted": True, "playbackUnchanged": True}
 
