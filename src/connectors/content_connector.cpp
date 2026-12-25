@@ -2005,10 +2005,10 @@ void ConnectorManager::saveUrlCacheNow() const {
 }
 
 void ConnectorManager::completeInFlight(const QString &key, bool ok, const QUrl &url, const QString &err) {
-    const QList<ResolveCallback> callbacks = m_inFlightResolves.take(key);
-    for (const ResolveCallback &cb : callbacks) {
+    const QList<PlaybackCallback> callbacks = m_inFlightResolves.take(key);
+    for (const PlaybackCallback &cb : callbacks) {
         if (cb)
-            cb(ok, url, err);
+            cb(ok ? ResolveStatus::Ready : ResolveStatus::Failed, url, err);
     }
 }
 
@@ -2146,15 +2146,33 @@ void ConnectorManager::resolveYoutubeTierAsync(const QString &ytDlpBin, const QS
     proc->start(ytDlpBin, youtubeResolveArgs(sourceUri, m_maxResolution, tier));
 }
 
+QString ConnectorManager::localMediaBlockedReason() const {
+    if (!m_localMediaEnabled)
+        return tr("Local media playback is disabled in Settings");
+    const QString configured = m_localMediaDir.trimmed();
+    const QString allowedRoot = !configured.isEmpty()
+                                    ? configured
+                                    : approvedLocalMediaRoots(m_localMediaDir).value(0, QStringLiteral("~/Videos"));
+    return tr("Local file is outside allowed media folder (%1)").arg(allowedRoot);
+}
+
 void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb,
                                                ResolvePriority priority) {
+    resolvePlaybackAsync(item, [cb = std::move(cb)](ResolveStatus status, const QUrl &url, const QString &err) {
+        if (cb)
+            cb(status == ResolveStatus::Ready, url, err);
+    }, priority);
+}
+
+void ConnectorManager::resolvePlaybackAsync(const MediaItem &item, PlaybackCallback cb,
+                                           ResolvePriority priority) {
     static constexpr qint64 kMaxMetadataBytes = 4 * 1024 * 1024;
     if (!item.playableUrl.isEmpty()) {
         if (item.playableUrl.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
             if (isSafeLocalMediaUrl(item.playableUrl, m_localMediaDir, m_localMediaEnabled)) {
-                cb(true, QUrl(item.playableUrl), {});
+                cb(ResolveStatus::Ready, QUrl(item.playableUrl), {});
             } else {
-                cb(false, {}, QStringLiteral("Blocked local file URI outside enabled media folder"));
+                cb(ResolveStatus::PolicyBlocked, {}, localMediaBlockedReason());
             }
             return;
         }
@@ -2165,7 +2183,7 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
             const QString s = u.scheme().toLower();
             if (u.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))
                 && !isPrivateOrLoopbackHost(u.host())) {
-                cb(true, u, {});
+                cb(ResolveStatus::Ready, u, {});
                 return;
             }
         }
@@ -2174,10 +2192,10 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     const qint64 now = QDateTime::currentMSecsSinceEpoch();
     if (auto it = m_urlCache.constFind(item.sourceUri); it != m_urlCache.constEnd() && it->expiresAtMs > now) {
         if (it->negative) {
-            cb(false, {}, it->negativeReason);
+            cb(ResolveStatus::Failed, {}, it->negativeReason);
             return;
         }
-        cb(true, it->url, {});
+        cb(ResolveStatus::Ready, it->url, {});
         return;
     }
 
@@ -2207,7 +2225,7 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     if (item.connector == QStringLiteral("peertube") && item.sourceUri.contains(QStringLiteral("/api/v1/videos/"))) {
         const QUrl ptTarget(item.sourceUri);
         if (!isSafePublicHttpsUrl(ptTarget)) {
-            cb(false, {}, QStringLiteral("Blocked unsafe PeerTube URI"));
+            cb(ResolveStatus::Failed, {}, QStringLiteral("Blocked unsafe PeerTube URI"));
             return;
         }
         const QString key = item.sourceUri;
@@ -2238,7 +2256,7 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
         const QString host = nasaTarget.host().toLower();
         if (!nasaTarget.isValid() || nasaTarget.scheme().toLower() != QStringLiteral("https")
             || !(host == QStringLiteral("nasa.gov") || host.endsWith(QStringLiteral(".nasa.gov")))) {
-            cb(false, {}, QStringLiteral("Blocked unsafe NASA URI"));
+            cb(ResolveStatus::Failed, {}, QStringLiteral("Blocked unsafe NASA URI"));
             return;
         }
         const QString key = item.sourceUri;
@@ -2268,12 +2286,12 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     const QUrl srcUrl(item.sourceUri);
     if (item.connector == QStringLiteral("youtube") || isSafeYoutubeUrl(srcUrl)) {
         if (!isSafeYoutubeUrl(srcUrl)) {
-            cb(false, {}, QStringLiteral("Invalid YouTube source URI"));
+            cb(ResolveStatus::Failed, {}, QStringLiteral("Invalid YouTube source URI"));
             return;
         }
         const QString ytDlpBin = findYtDlpExecutable();
         if (ytDlpBin.isEmpty()) {
-            cb(false, {}, QStringLiteral("yt-dlp not installed"));
+            cb(ResolveStatus::Failed, {}, QStringLiteral("yt-dlp not installed"));
             return;
         }
         const QString key = item.sourceUri;
@@ -2292,7 +2310,7 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
         const QString ident = idx >= 0 ? item.sourceUri.mid(idx + marker.size()).section(QLatin1Char('/'), 0, 0) : item.id.mid(3);
         const QString safeIdent = QString::fromLatin1(QUrl::toPercentEncoding(ident));
         if (safeIdent.isEmpty()) {
-            cb(false, {}, QStringLiteral("Invalid Internet Archive identifier"));
+            cb(ResolveStatus::Failed, {}, QStringLiteral("Invalid Internet Archive identifier"));
             return;
         }
         const QString key = item.sourceUri;
@@ -2325,20 +2343,20 @@ void ConnectorManager::resolvePlayableUrlAsync(const MediaItem &item, ResolveCal
     if (!item.sourceUri.isEmpty()) {
         if (item.sourceUri.startsWith(QStringLiteral("file://"), Qt::CaseInsensitive)) {
             if (isSafeLocalMediaUrl(item.sourceUri, m_localMediaDir, m_localMediaEnabled))
-                cb(true, QUrl(item.sourceUri), {});
+                cb(ResolveStatus::Ready, QUrl(item.sourceUri), {});
             else
-                cb(false, {}, QStringLiteral("Blocked local file URI outside enabled media folder"));
+                cb(ResolveStatus::PolicyBlocked, {}, localMediaBlockedReason());
             return;
         }
         const QString s = srcUrl.scheme().toLower();
         if (srcUrl.isValid() && (s == QStringLiteral("https") || s == QStringLiteral("http"))
             && !isPrivateOrLoopbackHost(srcUrl.host())) {
-            cb(true, srcUrl, {});
+            cb(ResolveStatus::Ready, srcUrl, {});
             return;
         }
-        cb(false, {}, QStringLiteral("Blocked unsupported stream URI scheme"));
+        cb(ResolveStatus::Failed, {}, QStringLiteral("Blocked unsupported stream URI scheme"));
     } else {
-        cb(false, {}, QStringLiteral("Item has no stream URL"));
+        cb(ResolveStatus::Failed, {}, QStringLiteral("Item has no stream URL"));
     }
 }
 

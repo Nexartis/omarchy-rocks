@@ -11,6 +11,7 @@
 #include <QVariantMap>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 #include "agent/acp_client.h"
 #include "agent/cli_agent_client.h"
@@ -79,6 +80,7 @@ class BezzController : public QObject {
     Q_PROPERTY(QString controlSocketPath READ controlSocketPath NOTIFY trustStateChanged)
     Q_PROPERTY(bool meshConnected READ meshConnected NOTIFY trustStateChanged)
     Q_PROPERTY(QString meshSocketPath READ meshSocketPath NOTIFY trustStateChanged)
+    Q_PROPERTY(QString activeDoorId READ activeDoorId NOTIFY trustStateChanged)
     Q_PROPERTY(bool privacyShieldActive READ privacyShieldActive NOTIFY privacyShieldActiveChanged)
     Q_PROPERTY(QString privacyEffectiveTier READ privacyEffectiveTier NOTIFY privacyShieldActiveChanged)
     Q_PROPERTY(QString privacyShieldReason READ privacyShieldReason NOTIFY privacyShieldActiveChanged)
@@ -144,6 +146,7 @@ public:
     QString controlSocketPath() const { return m_controlSocketPath; }
     bool meshConnected() const { return m_meshConnected; }
     QString meshSocketPath() const { return m_meshSocketPath; }
+    QString activeDoorId() const { return m_activeDoorId; }
     bool privacyShieldActive() const { return m_privacyShieldActive; }
     QString privacyEffectiveTier() const { return m_privacyEffectiveTier; }
     QString privacyShieldReason() const { return m_privacyShieldReason; }
@@ -208,6 +211,7 @@ public:
     Q_INVOKABLE bool revokeRuntimeGrant(const QString &grantId,
                                         const QString &reason = QStringLiteral("operator_revoked"));
     Q_INVOKABLE QVariantMap pollMeshInbox();
+    Q_INVOKABLE void pollMeshApprovals();
     Q_INVOKABLE bool sendMeshMessage(const QVariantMap &params);
     Q_INVOKABLE QVariantMap fetchSignedAgentCard();
     Q_INVOKABLE QVariantMap dropScreeningMarker(const QString &verdict = QStringLiteral("note"),
@@ -222,6 +226,8 @@ public:
     Q_INVOKABLE int processMeshVaultInbox();
     Q_INVOKABLE bool triggerExceptionGateForTool(const QString &toolName, const QVariantMap &args,
                                                  const QString &summary = {});
+    // A true return accepts the UI submission. For a remote socket, busy/error
+    // and pendingExceptionGateChanged report completion asynchronously.
     Q_INVOKABLE bool approveExceptionGate(const QString &proposalId, const QString &nonce,
                                           const QString &authMethod = QStringLiteral("trusted_ui"));
     Q_INVOKABLE bool denyExceptionGate(const QString &proposalId, const QString &nonce);
@@ -236,6 +242,8 @@ public:
     OmarchyKit::AgentMesh::RuntimeGrantStore *activeGrantStore();
     const OmarchyKit::Crypto::ReceiptSigner *activeSigner() const;
     omarchy::daemon::RocksDaemon *embeddedDaemon() { return m_daemon.get(); }
+    void registerTrustedDelegatorKey(const QString &did, const QString &ed25519PubkeyB64,
+                                     const QByteArray &mlDsa65PubPem = {});
 
     void invokeMcpToolAsync(const QString &toolName, const QJsonObject &args,
                             McpLoopbackServer::ToolResponder respond);
@@ -266,7 +274,21 @@ private:
     void queueExceptionGateFromActionGate(const QString &challengeId, const QString &toolName, const QJsonObject &args);
     void connectSelectedTransport();
     bool refreshConsent();
+    void resetActiveTurnState();
     void disconnectAgent(const AgentConsentRecord &record);
+    void registerActiveDoorIfEligible();
+    void unregisterActiveDoor();
+    bool isDoorFocusedForPolling() const;
+    void pollMeshApprovalsIfFocused();
+    void presentMeshApprovals(const QJsonArray &approvals);
+    bool resolvePendingGate(const QString &proposalId, const QString &nonce,
+                            OmarchyKit::AgentMesh::GateResolutionAction action, const QString &authMethod);
+    void configureDelegationVerifierOnMcpServer(OmarchyKit::AgentMesh::McpServer &server);
+    OmarchyKit::Crypto::DelegationChainVerifier::KeyResolver buildDelegationKeyResolver() const;
+    // Only daemon-delivered envelope metadata may supply sender assurance.
+    QJsonObject dispatchVaultIntent(const QJsonObject &intent, bool fromRemoteMesh, const QJsonObject &envelope);
+    QJsonObject verifyRemoteMeshAuthorityGrant(const QString &action, const QJsonObject &intent,
+                                               const QJsonObject &envelope, bool *verifiedOut);
     bool acceptSavedGrant(const AgentConsentRecord &record);
     bool telemetryAllowed() const;
     void appendChat(const QString &sender, const QString &text, const QVariantMap &card = {});
@@ -290,6 +312,8 @@ private:
     QPointer<LinkedPlaylistManager> m_linkedPlaylists;
     QPointer<SkinManager> m_skin;
     QPointer<QQuickWindow> m_trustedUiWindow;
+    QMetaObject::Connection m_trustedWindowVisibleConn;
+    QMetaObject::Connection m_trustedWindowActiveConn;
     bool m_forceTrustedUiInTests = false;
     QString m_stateDir;
     QString m_dataDir;
@@ -316,6 +340,9 @@ private:
     std::unique_ptr<OmarchyKit::AgentMesh::RuntimeGrantStore> m_localGrantStore;
     std::unique_ptr<OmarchyKit::AgentMesh::ActionGate> m_localActionGate;
     std::unique_ptr<omarchy::daemon::RocksDaemon> m_daemon;
+    // --daemon hosts Bezz without giving it ownership. An expired binding
+    // must never fall back to the UI's unrelated local trust database.
+    std::optional<QPointer<omarchy::daemon::RocksDaemon>> m_standaloneDaemon;
 
     McpLoopbackServer m_mcp;
     AcpClient m_acp;
@@ -331,6 +358,10 @@ private:
     QString m_mcpSocketPath;
     QString m_controlSocketPath;
     bool m_meshConnected = false;
+    QString m_activeDoorId;
+    QString m_activeDoorMeshSocket;
+    qint64 m_lastDoorHeartbeatMs = 0;
+    QHash<QString, OmarchyKit::Crypto::PinnedSignerKey> m_trustedDelegatorKeys;
     bool m_privacyShieldActive = false;
     QString m_privacyEffectiveTier = QStringLiteral("standard");
     QString m_privacyShieldReason = QStringLiteral("clear");
@@ -346,6 +377,8 @@ private:
     QHash<QString, DeferredGateProposal> m_localDeferredGates;
     QVariantMap m_pendingExceptionGate;
     bool m_pendingExceptionGateBusy = false;
+    bool m_approvalPollBusy = false;
+    quint64 m_approvalGeneration = 0;
     QVariantMap m_pendingElicitation;
     bool m_pendingElicitationBusy = false;
 

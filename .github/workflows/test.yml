@@ -29,9 +29,9 @@ jobs:
         with:
           path: omarchy-rocks
 
-      # OmarchyKit sibling checkout pinned to v0.3.2 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      # OmarchyKit sibling checkout pinned to v0.4.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
-        run: git clone --depth 1 --branch v0.3.2 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
+        run: git clone --depth 1 --branch v0.4.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Set up unprivileged test user and locale
         run: |
@@ -44,7 +44,7 @@ jobs:
 
       - name: Build
         run: |
-          su tester -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHY_ROCKS_TEST_PLAYLIST_TOOL=ON -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
+          su tester -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHY_ROCKS_BUILD_REVIEW=ON -DOMARCHY_ROCKS_TEST_PLAYLIST_TOOL=ON -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
 
       - name: Run unit, security, i18n, and QML tests
         run: su tester -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
@@ -61,6 +61,7 @@ jobs:
           fi
           DESTDIR=/tmp/omarchy-rocks-stage cmake --install build --prefix /usr
           test -x /tmp/omarchy-rocks-stage/usr/bin/omarchy-rocks
+          test -x /tmp/omarchy-rocks-stage/usr/bin/omarchy-rocks-review
           test -L /tmp/omarchy-rocks-stage/usr/bin/aimvc
           test -L /tmp/omarchy-rocks-stage/usr/bin/aimvc-omarchy
           test -f /tmp/omarchy-rocks-stage/usr/share/applications/omarchy-rocks.desktop

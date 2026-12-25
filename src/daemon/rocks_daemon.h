@@ -54,6 +54,9 @@ struct PendingGateRecord {
     QJsonObject arguments;
     QString summary;
     qint64 createdAtMs = 0;
+    QString retryCaller;
+    QString retrySession;
+    qint64 expiresAtMs = 0;
 };
 
 struct PendingElicitationRecord {
@@ -196,7 +199,7 @@ private:
     void attachDefaultAcpHandler(OmarchyKit::AgentMesh::AcpServer *server, const OmarchyKit::Core::PeerProvenance &peer);
 
     void recordMcpSideEffects(const QString &toolName, const QJsonObject &args,
-                              const QJsonObject &rpcResponse, const QString &callerId);
+                              QJsonObject &rpcResponse, const QString &callerId, const QString &sessionId);
     void handleLoopbackHttpConnection(QTcpSocket *socket);
     void processLoopbackHttpRequest(QTcpSocket *socket, const QByteArray &rawRequest);
     static void sendLoopbackHttpJson(QTcpSocket *socket, int statusCode, const QByteArray &statusText,
@@ -253,6 +256,7 @@ private:
     DeferredToolExecutor m_deferredToolExecutor;
     HerdrPeerVerifier m_herdrPeerVerifier;
     QHash<QString, PendingGateRecord> m_pendingGates;
+    QHash<QString, PendingGateRecord> m_approvedMcpRetries;
     QHash<QString, PendingElicitationRecord> m_pendingElicitations;
     mutable std::mutex m_sessionOwnersMutex;
     QHash<QString, QString> m_mcpSessionOwners;

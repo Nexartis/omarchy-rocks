@@ -9,7 +9,7 @@ arch=('x86_64' 'aarch64')
 url='https://github.com/Nexartis/omarchy-rocks'
 license=('MIT')
 depends=(
-  'omarchy-kit>=0.3.2'
+  'omarchy-kit>=0.4.0'
   'openssl'
   'sqlcipher'
   'zlib'
@@ -27,6 +27,7 @@ makedepends=(
 )
 checkdepends=(
   'dbus'
+  'ffmpeg'
   'desktop-file-utils'
   'appstream'
 )

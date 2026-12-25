@@ -647,7 +647,7 @@ ModalSheet {
                     textFormat: Text.PlainText
                     text: "agents.d/bezz.json · Ed25519 "
                           + (bezz.agentCardSummary.fingerprint || "—")
-                          + " · " + String(bezz.agentCardSummary.skillsCount || 27) + " skills"
+                          + " · " + String(bezz.agentCardSummary.skillsCount || 0) + " skills"
                     font.family: KitUI.Tokens.monoFamily
                     font.pixelSize: KitUI.Tokens.fontCaption
                     color: KitUI.Tokens.mutedText
@@ -711,6 +711,17 @@ ModalSheet {
 
                     RowLayout {
                         required property var modelData
+                        readonly property string expiryLabel: {
+                            const exp = Number(modelData.expires_at_ms || 0)
+                            if (exp <= 0)
+                                return ""
+                            const remSec = Math.max(0, Math.floor((exp - Date.now()) / 1000))
+                            if (remSec >= 3600)
+                                return " · " + Math.floor(remSec / 3600) + "h"
+                            if (remSec >= 60)
+                                return " · " + Math.floor(remSec / 60) + "m"
+                            return " · " + remSec + "s"
+                        }
                         Layout.fillWidth: true
                         spacing: 6
 
@@ -725,6 +736,7 @@ ModalSheet {
                             text: (modelData.subject_id || "mcp.sock")
                                   + " · " + ((modelData.scopes || []).join(", "))
                                   + " (" + String(modelData.grant_id || "").slice(0, 12) + ")"
+                                  + parent.expiryLabel
                             font.family: KitUI.Tokens.monoFamily
                             font.pixelSize: KitUI.Tokens.fontCaption
                             color: KitUI.Tokens.secondaryText
@@ -741,6 +753,16 @@ ModalSheet {
                             onClicked: bezz.revokeRuntimeGrant(modelData.grant_id)
                         }
                     }
+                }
+
+                Text {
+                    visible: bezz.activeGrants.length > 4
+                    Layout.fillWidth: true
+                    textFormat: Text.PlainText
+                    text: qsTr("+%1 more").arg(bezz.activeGrants.length - 4)
+                    font.family: KitUI.Tokens.monoFamily
+                    font.pixelSize: KitUI.Tokens.fontCaption
+                    color: KitUI.Tokens.mutedText
                 }
             }
         }
