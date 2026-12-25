@@ -3230,12 +3230,13 @@ void Backend::resolveAndPlayItem(const MediaItem &item, int gen, const QString &
     emit streamChanged();
 
     QPointer<Backend> self(this);
-    m_connectors.resolvePlayableUrlAsync(item, [self, gen, item](bool ok, const QUrl &url, const QString &err) {
+    using ResolveStatus = ConnectorManager::ResolveStatus;
+    m_connectors.resolvePlaybackAsync(item, [self, gen, item](ResolveStatus status, const QUrl &url, const QString &err) {
         if (!self || gen != self->m_requestGen)
             return;
-        if (!ok || !url.isValid()) {
+        if (status != ResolveStatus::Ready || !url.isValid()) {
             const QString reason = err.isEmpty() ? self->tr("Could not resolve media stream") : err;
-            if (self->tryRecoverSmartTrack(reason))
+            if (status != ResolveStatus::PolicyBlocked && self->tryRecoverSmartTrack(reason))
                 return;
             self->m_loading = false;
             self->m_errorText = reason;

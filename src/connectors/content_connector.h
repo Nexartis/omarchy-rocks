@@ -85,6 +85,8 @@ class ConnectorManager : public QObject {
     Q_OBJECT
 public:
     using SearchCallback = std::function<void(const QList<MediaItem> &results, const QString &summaryNote)>;
+    enum class ResolveStatus { Ready, Failed, PolicyBlocked };
+    using PlaybackCallback = std::function<void(ResolveStatus, const QUrl &, const QString &)>;
     using ResolveCallback = std::function<void(bool ok, const QUrl &playableUrl, const QString &error)>;
     using ProbeCallback = std::function<void(bool ok, int httpStatus, const QString &contentType)>;
 
@@ -120,6 +122,7 @@ public:
     void setLocalMediaEnabled(bool on) { m_localMediaEnabled = on; }
     void setLocalMediaDir(const QString &dir) { m_localMediaDir = dir; }
     void setMaxResolution(int height) { m_maxResolution = qBound(360, height, 2160); }
+    QString localMediaBlockedReason() const;
 
     QVariantMap statusMap() const;
 
@@ -128,6 +131,8 @@ public:
                               SearchCallback cb);
     void resolvePlayableUrlAsync(const MediaItem &item, ResolveCallback cb,
                                  ResolvePriority priority = ResolvePriority::Normal);
+    void resolvePlaybackAsync(const MediaItem &item, PlaybackCallback cb,
+                              ResolvePriority priority = ResolvePriority::Normal);
     void invalidateCachedUrl(const QString &sourceUri);
     void probeStreamAsync(const QString &url, ProbeCallback cb);
 
@@ -190,7 +195,7 @@ private:
 
     QNetworkAccessManager m_network;
     QHash<QString, CachedUrl> m_urlCache;
-    QHash<QString, QList<ResolveCallback>> m_inFlightResolves;
+    QHash<QString, QList<PlaybackCallback>> m_inFlightResolves;
     QList<PendingYtDlpJob> m_ytDlpQueue;
     int m_activeYtDlpCount = 0;
     QString m_cacheDir;

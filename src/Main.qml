@@ -1108,6 +1108,11 @@ Basic.ApplicationWindow {
             proposalId: bezz.pendingExceptionGate.challengeId || ""
             nonce: bezz.pendingExceptionGate.nonce || ""
             riskClass: bezz.pendingExceptionGate.riskClass || "destructive"
+            gateTier: bezz.pendingExceptionGate.gateTier || "exception_gate"
+            originApp: bezz.pendingExceptionGate.originApp || ""
+            targetApp: bezz.pendingExceptionGate.targetApp || ""
+            maxOps: Number(bezz.pendingExceptionGate.maxOps || 0)
+            ttlSec: Number(bezz.pendingExceptionGate.ttlSec || 0)
             targetContext: bezz.pendingExceptionGate.contextId || "personal"
             scopeText: bezz.pendingExceptionGate.scope || ""
             digestShort: bezz.pendingExceptionGate.digestShort || ""

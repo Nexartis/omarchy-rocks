@@ -9,12 +9,12 @@
 
 using AgentConsentRecord = OmarchyKit::AgentMesh::AgentConsentRecord;
 
-class ConsentStore : public OmarchyKit::AgentMesh::ConsentStore {
-    using Store = OmarchyKit::AgentMesh::ConsentStore;
-
+class ConsentStore {
 public:
     explicit ConsentStore(const QString &configDir)
-        : OmarchyKit::AgentMesh::ConsentStore(configDir, QStringLiteral("omarchy-rocks")) {}
+        : m_store(configDir, QStringLiteral("omarchy-rocks")) {}
+
+    QString filePath() const { return m_store.filePath(); }
 
     static bool validMode(const QString &mode) {
         return mode == QStringLiteral("observe") || mode == QStringLiteral("codrive") || mode == QStringLiteral("autopilot");
@@ -27,7 +27,7 @@ public:
         return record;
     }
 
-    // Kit v0.3 accepts partial records and defaults missing authority to Co-Drive.
+    // Kit 0.4 allows omitted metadata and scope fields. Rocks requires explicit choices.
     // Restore a grant only from a complete, private Kit v1 snapshot.
     AgentConsentRecord read() const {
         auto record = pending();
@@ -46,7 +46,7 @@ public:
         if (decision != QStringLiteral("granted") || doc.value("version") != QJsonValue(1) || !validMode(mode)
             || !QDateTime::fromString(stamp, Qt::ISODate).isValid()
             || !doc.value("preferredHarness").isString() || !doc.value("preferredModel").isString()
-            || !doc.value("mcpRegistered").isBool() || doc.value("mcpServerName").toString().isEmpty()
+            || !doc.value("mcpRegistered").isBool() || doc.value("mcpServerName").toString().trimmed().isEmpty()
             || !scopes.value("os_agent_acp").isBool() || !scopes.value("external_mcp_register").isBool()
             || !scopes.value("live_telemetry_spotlight").isBool() || !scopes.value("safe_local_writes").isBool())
             return record;
@@ -62,16 +62,37 @@ public:
         record.preferredHarness = doc.value("preferredHarness").toString();
         record.preferredModel = doc.value("preferredModel").toString();
         record.mcpServerName = doc.value("mcpServerName").toString();
-        record.mcpRegistered = doc.value("mcpRegistered").toBool();
+        record.mcpRegistered = record.scopeExternalMcpRegister && doc.value("mcpRegistered").toBool();
         record.updatedAt = stamp;
         return record;
     }
 
-    AgentConsentRecord write(const AgentConsentRecord &record) const {
-        // Kit returns the requested fields even on a failed save. Check the durable record.
-        const auto expected = Store::write(record);
+    std::optional<AgentConsentRecord> tryWrite(AgentConsentRecord record, QString *errorOut = nullptr) const {
+        if (record.isGranted() && (!validMode(record.defaultMode)
+            || !(record.scopeOsAgentAcp || record.scopeExternalMcpRegister
+                 || record.scopeLiveTelemetrySpotlight || record.scopeSafeLocalWrites))) {
+            if (errorOut)
+                *errorOut = QStringLiteral("invalid_consent_grant");
+            return std::nullopt;
+        }
+        record.mcpRegistered = record.isGranted() && record.scopeExternalMcpRegister && record.mcpRegistered;
+        const auto written = m_store.tryWrite(record, errorOut);
+        if (!written)
+            return std::nullopt;
         const auto saved = read();
-        return saved.toVariantMap() == expected.toVariantMap() ? saved : pending();
+        if (written->isGranted() && saved.toVariantMap() != written->toVariantMap()) {
+            if (errorOut)
+                *errorOut = QStringLiteral("consent_restore_failed");
+            return std::nullopt;
+        }
+        return saved;
+    }
+
+    AgentConsentRecord write(const AgentConsentRecord &record, bool *okOut = nullptr, QString *errorOut = nullptr) const {
+        const auto saved = tryWrite(record, errorOut);
+        if (okOut)
+            *okOut = saved.has_value();
+        return saved.value_or(pending());
     }
 
     AgentConsentRecord grant(const QString &defaultMode, bool scopeAcp, bool scopeMcp, bool scopeTelemetry,
@@ -93,4 +114,10 @@ public:
         record.mcpRegistered = scopeMcp && mcpRegistered;
         return write(record);
     }
+
+    AgentConsentRecord setLocalOnly() const { return m_store.setLocalOnly(); }
+    AgentConsentRecord revoke() const { return m_store.revoke(); }
+
+private:
+    OmarchyKit::AgentMesh::ConsentStore m_store;
 };

@@ -79,6 +79,7 @@
   "Ambient glow on": "Ambient glow on",
   "Analyzing video & computing SHA-256 fingerprint...": "Analyzing video & computing SHA-256 fingerprint...",
   "App volume is %1% (system volume is separate) · Double-click to reset 100%": "App volume is %1% (system volume is separate) · Double-click to reset 100%",
+  "Approval could not be confirmed.": "Approval could not be confirmed.",
   "Approve Destructive Action?": "Approve Destructive Action?",
   "Ask Bezz": "Ask Bezz",
   "Ask Bezz AI curator": "Ask Bezz AI curator",
@@ -332,6 +333,8 @@
   "Local Studio": "Local Studio",
   "Local curator only": "Local curator only",
   "Local daemon sockets, Privacy Shield, A2A agent card & runtime grants": "Local daemon sockets, Privacy Shield, A2A agent card & runtime grants",
+  "Local media playback is disabled in Settings": "Local media playback is disabled in Settings",
+  "Local file is outside allowed media folder (%1)": "Local file is outside allowed media folder (%1)",
   "Local media library (~/Videos)": "Local media library (~/Videos)",
   "Locally cached directory of public legal live HLS broadcasts": "Locally cached directory of public legal live HLS broadcasts",
   "Loop": "Loop",
@@ -760,5 +763,8 @@
   "%1/%2 local · rev %3 · epoch %4": "%1/%2 local · rev %3 · epoch %4",
   "Download All": "Download All",
   "Free Cache": "Free Cache",
-  "← Playing: %1": "← Playing: %1"
+  "← Playing: %1": "← Playing: %1",
+  "+%1 more": "+%1 more",
+  "Approve Session Batch Grant?": "Approve Session Batch Grant?",
+  "Explicit operator approval is required for batch action \"%1\".": "Explicit operator approval is required for batch action \"%1\"."
 }

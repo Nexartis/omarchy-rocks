@@ -79,6 +79,7 @@
   "Ambient glow on": "Omgivende glød slået til",
   "Analyzing video & computing SHA-256 fingerprint...": "Analyserer video og beregner SHA-256-fingeraftryk...",
   "App volume is %1% (system volume is separate) · Double-click to reset 100%": "App-lydstyrke er %1% (systemlydstyrke er separat) · Dobbeltklik for at nulstille til 100%",
+  "Approval could not be confirmed.": "Godkendelsen kunne ikke bekræftes.",
   "Approve Destructive Action?": "Godkend destruktiv handling?",
   "Ask Bezz": "Spørg Bezz",
   "Ask Bezz AI curator": "Spørg Bezz AI-kurator",
@@ -332,6 +333,8 @@
   "Local Studio": "Lokalt studie",
   "Local curator only": "Kun lokal kurator",
   "Local daemon sockets, Privacy Shield, A2A agent card & runtime grants": "Lokale daemon-sockets, Privacy Shield, A2A-agentkort og runtime-tilladelser",
+  "Local media playback is disabled in Settings": "Afspilning af lokale medier er slået fra i Indstillinger",
+  "Local file is outside allowed media folder (%1)": "Den lokale fil er uden for den tilladte mediemappe (%1)",
   "Local media library (~/Videos)": "Lokalt mediebibliotek (~/Videos)",
   "Locally cached directory of public legal live HLS broadcasts": "Lokalt cachet katalog over offentlige lovlige live HLS-udsendelser",
   "Loop": "Gentag",
@@ -760,5 +763,8 @@
   "%1/%2 local · rev %3 · epoch %4": "%1/%2 lokal · rev %3 · epoke %4",
   "Download All": "Download alle",
   "Free Cache": "Frigør cache",
-  "← Playing: %1": "← Playing: %1"
+  "← Playing: %1": "← Playing: %1",
+  "+%1 more": "+%1 flere",
+  "Approve Session Batch Grant?": "Godkend sessions-batchtilladelse?",
+  "Explicit operator approval is required for batch action \"%1\".": "Eksplicit operatørgodkendelse kræves for batchhandling \"%1\"."
 }

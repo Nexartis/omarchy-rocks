@@ -25,7 +25,7 @@ jobs:
       - name: Install Arch / Omarchy Qt 6 toolchain
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake dbus openssl sqlcipher zlib tar \
+            git base-devel cmake dbus openssl sqlcipher zlib tar ffmpeg \
             qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
             qt6-svg qt6-wayland
 
@@ -33,9 +33,9 @@ jobs:
         with:
           path: omarchy-rocks
 
-      # OmarchyKit sibling checkout pinned to v0.3.2 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      # OmarchyKit sibling checkout pinned to v0.4.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
-        run: git clone --depth 1 --branch v0.3.2 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
+        run: git clone --depth 1 --branch v0.4.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Build, test, and stage release bundle
         run: |
@@ -74,7 +74,7 @@ jobs:
       - name: Install Qt 6.8+ & build dependencies
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            git gcc-c++ cmake pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar shadow-utils \
+            git gcc-c++ cmake pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar shadow-utils ffmpeg-free \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel \
             qt6-qtsvg-devel qt6-qtwayland-devel
 
@@ -82,9 +82,9 @@ jobs:
         with:
           path: omarchy-rocks
 
-      # OmarchyKit sibling checkout pinned to v0.3.2 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      # OmarchyKit sibling checkout pinned to v0.4.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
-        run: git clone --depth 1 --branch v0.3.2 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
+        run: git clone --depth 1 --branch v0.4.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Build & run full test suite
         run: |
