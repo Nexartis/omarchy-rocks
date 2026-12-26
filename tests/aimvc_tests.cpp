@@ -1924,7 +1924,9 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        SkinManager skin(dir.path() + "/user-skins");
+        const QString bundledSkins = QFINDTESTDATA("../assets/skins");
+        QVERIFY(!bundledSkins.isEmpty());
+        SkinManager skin(dir.path() + "/user-skins", bundledSkins);
         Backend backend(cfgDir.path());
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
@@ -1980,12 +1982,34 @@ private slots:
         QVERIFY(heroWatch);
         QCOMPARE(heroWatch->property("resolvedTextColor").value<QColor>(), theme.accentForeground());
 
-        // Toggle Channel Guide (G).
+        // Keep the decorative flag only where the idle hero has room for it.
+        auto *flag = window->findChild<WavingFlag *>();
+        auto *headline = window->findChild<QQuickItem *>("heroStageHeadline");
+        auto *stageViewport = window->findChild<QQuickItem *>("videoViewport");
+        auto *drawerSlot = window->findChild<QQuickItem *>("rightPanelSlot");
+        QVERIFY(flag && headline && stageViewport && drawerSlot && skin.flagEnabled());
+        window->resize(1280, 760);
+        QTRY_VERIFY(flag->isVisible());
+        QTRY_VERIFY(!flag->mapRectToScene(flag->boundingRect()).intersects(
+            headline->mapRectToScene(headline->boundingRect())));
+
+        window->resize(460, 380);
+        QTRY_VERIFY2(!flag->isVisible(), "Flag covers the idle headline in a quarter tile");
+
+        // Opening the guide reduces the stage even in a tall window.
+        window->resize(460, 900);
+        QTRY_VERIFY(stageViewport->width() == 460 && stageViewport->height() > 600 && flag->isVisible());
         QVERIFY(!window->property("drawerOpen").toBool());
         QTest::keyClick(window, Qt::Key_G);
         QTRY_VERIFY(window->property("drawerOpen").toBool());
+        QTRY_VERIFY(drawerSlot->isVisible() && drawerSlot->width() == 460 && drawerSlot->height() > 0
+                    && qAbs(drawerSlot->height() - drawerSlot->property("activeTargetH").toReal()) < 0.5
+                    && stageViewport->height() < 460);
+        QTRY_VERIFY2(!flag->isVisible(), "Flag covers the headline above the guide");
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("drawerOpen").toBool());
+        window->resize(1280, 760);
+        QTRY_VERIFY2(flag->isVisible(), "Flag must return when space is available again");
 
         // Toggle Bezz Co-Drive Rail (J) and test local "What's live?" card generation!
         QVERIFY(!window->property("bezzOpen").toBool());
@@ -2087,8 +2111,6 @@ private slots:
                  "Bezz close button overflows right edge of BezzRail");
         QVERIFY2(bezzSendBtn->mapToItem(bezzRail, QPointF(bezzSendBtn->width(), 0)).x() <= bezzRail->width() + 1.0,
                  "Bezz send button overflows right edge of BezzRail");
-        auto *stageViewport = window->findChild<QQuickItem *>("videoViewport");
-        auto *drawerSlot = window->findChild<QQuickItem *>("rightPanelSlot");
         auto *heroCol = window->findChild<QQuickItem *>("heroCol");
         auto *heroStageHeadline = window->findChild<QQuickItem *>("heroStageHeadline");
         QVERIFY(stageViewport && drawerSlot && heroCol && heroStageHeadline);
