@@ -25,6 +25,9 @@ cmake -S . -B build-asan -DCMAKE_BUILD_TYPE=Debug \
 cmake --build build-asan -j"$(nproc)"
 QT_QPA_PLATFORM=offscreen ctest --test-dir build-asan --output-on-failure
 
+# Offline HTTP and stdio contract tests (synthetic responses, no desktop required)
+python3 -I -B tests/test_qa_oaei.py
+
 # Live 8-surface OAEI E2E QA harness (requires running omarchy-rocks instance)
 ./bin/qa-oaei
 

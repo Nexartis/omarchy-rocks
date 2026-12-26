@@ -65,7 +65,19 @@ EXPECTED_TOOLS = {
     "bezz_play_playlist_track",
     "bezz_undo_playlist_change",
     "bezz_sync_local_studio_playlists",
+    "bezz_search_library",
+    "bezz_vault_send",
+    "bezz_vault_pull",
+    "bezz_vault_list",
+    "bezz_vault_transfers",
+    "bezz_playlist_link_status",
+    "bezz_playlist_link_create",
+    "bezz_playlist_link_accept",
+    "bezz_playlist_link_sync",
+    "bezz_playlist_link_revoke",
+    "bezz_screening_mark",
 }
+MCP_VERSION = "2025-11-25"
 
 
 class QaRunner:
@@ -136,37 +148,55 @@ def raw_http_request(
         conn.close()
 
 
-def mcp_http_rpc(
-    port: int,
-    token: str,
-    method: str,
-    params: dict[str, Any] | None = None,
-    req_id: int = 1,
-    timeout: float = 25.0,
-) -> dict[str, Any]:
-    payload = json.dumps({"jsonrpc": "2.0", "id": req_id, "method": method, "params": params or {}}).encode("utf-8")
-    status, _, data = raw_http_request(
-        "127.0.0.1",
-        port,
-        "POST",
-        "/mcp",
-        {"Content-Type": "application/json", "Authorization": f"Bearer {token}"},
-        payload,
-        timeout=timeout,
-    )
-    if status != 200:
-        raise RuntimeError(f"HTTP {status} from /mcp: {data.decode('utf-8', 'replace')}")
-    return json.loads(data.decode("utf-8"))
+def rpc_result(reply: dict[str, Any], req_id: int, method: str) -> dict[str, Any]:
+    if (
+        reply.get("jsonrpc") != "2.0" or reply.get("id") != req_id
+        or "error" in reply or not isinstance(reply.get("result"), dict)
+    ):
+        raise RuntimeError(f"Invalid or unsuccessful MCP response for {method}")
+    return reply["result"]
 
 
-def mcp_call_tool(port: int, token: str, name: str, arguments: dict[str, Any] | None = None, timeout: float = 25.0) -> dict[str, Any]:
-    resp = mcp_http_rpc(port, token, "tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout)
-    if "error" in resp:
-        raise RuntimeError(f"JSON-RPC error calling {name}: {resp['error']}")
-    content = resp.get("result", {}).get("content", [])
-    if not content:
-        raise RuntimeError(f"Empty MCP content from {name}: {resp}")
-    return json.loads(content[0]["text"])
+class McpHttp:
+    def __init__(self, port: int, token: str) -> None:
+        self.port = port
+        self.headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+        self.req_id = 0
+
+    def rpc(self, method: str, params: dict[str, Any], timeout: float = 25.0) -> dict[str, Any]:
+        if method != "initialize" and "Mcp-Session-Id" not in self.headers:
+            raise RuntimeError("MCP HTTP session required")
+        self.req_id += 1
+        payload = json.dumps({"jsonrpc": "2.0", "id": self.req_id, "method": method, "params": params}).encode()
+        status, headers, data = raw_http_request(
+            "127.0.0.1", self.port, "POST", "/mcp", self.headers.copy(), payload, timeout=timeout,
+        )
+        if status != 200:
+            raise RuntimeError(f"HTTP {status} from /mcp during {method}")
+        result = rpc_result(json.loads(data), self.req_id, method)
+        if method == "initialize":
+            validate_server(result)
+            session = headers.get("mcp-session-id", "")
+            if not session.strip() or session != result.get("sessionId"):
+                raise RuntimeError("Missing or inconsistent MCP HTTP session")
+            self.headers.update({"Mcp-Session-Id": session, "Mcp-Protocol-Version": MCP_VERSION})
+        return result
+
+    def discover(self) -> dict[str, str]:
+        self.rpc("initialize", {"protocolVersion": MCP_VERSION})
+        return tool_catalog(self.rpc("tools/list", {}), "HTTP")
+
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None, timeout: float = 25.0) -> dict[str, Any]:
+        result = self.rpc("tools/call", {"name": name, "arguments": arguments or {}}, timeout)
+        content = result.get("content", [])
+        if not content:
+            raise RuntimeError(f"Empty MCP content from {name}")
+        return json.loads(content[0]["text"])
+
+
+def validate_server(result: dict[str, Any]) -> None:
+    if result.get("serverInfo", {}).get("name") != "omarchy-rocks" or result.get("protocolVersion") != MCP_VERSION:
+        raise RuntimeError("Unexpected MCP server or protocol version")
 
 
 def validate_gemini_json_schema(schema: dict[str, Any], path: str) -> None:
@@ -189,6 +219,29 @@ def validate_gemini_json_schema(schema: dict[str, Any], path: str) -> None:
         for req_key in schema.get("required", []):
             if req_key not in props:
                 raise RuntimeError(f"Required key '{req_key}' missing from properties at {path}")
+
+
+def tool_catalog(result: dict[str, Any], transport: str) -> dict[str, str]:
+    """Check each transport independently and compare complete descriptors by name."""
+    tools = result.get("tools")
+    if not isinstance(tools, list) or "nextCursor" in result:
+        raise RuntimeError(f"{transport} requires a complete tools/list result")
+    catalog: dict[str, str] = {}
+    for tool in tools:
+        if not isinstance(tool, dict) or not isinstance(tool.get("name"), str) or not tool["name"].strip():
+            raise RuntimeError(f"{transport} invalid tool name")
+        name = tool["name"]
+        if name in catalog:
+            raise RuntimeError(f"{transport} duplicate tool {name!r}")
+        if not isinstance(tool.get("description"), str) or not tool["description"].strip():
+            raise RuntimeError(f"{transport} empty description for {name!r}")
+        validate_gemini_json_schema(tool.get("inputSchema", {}), f"{transport}.{name}.inputSchema")
+        catalog[name] = json.dumps(tool, sort_keys=True, allow_nan=False)
+    missing = sorted(EXPECTED_TOOLS - catalog.keys())
+    unexpected = sorted(catalog.keys() - EXPECTED_TOOLS)
+    if missing or unexpected:
+        raise RuntimeError(f"{transport} tools/list mismatch: missing={missing}, unexpected={unexpected}")
+    return catalog
 
 
 def is_permitted_acp_tool(tool_call: dict[str, Any], prefix: str = "bezz_", server: str = "omarchy-rocks") -> bool:
@@ -372,6 +425,45 @@ def run_live_acp_turn(
             proc.kill()
 
 
+def check_bridge(binary: str, http_tools: dict[str, str]) -> str:
+    # Strip explicit overrides to prove autonomous discovery.
+    clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("OMARCHY_ROCKS_", "AIMVC_"))}
+    with subprocess.Popen(
+        [binary, "--mcp-bridge"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=clean_env,
+    ) as proc:
+        def request(req_id: int, method: str, params: dict[str, Any]) -> dict[str, Any]:
+            assert proc.stdin and proc.stdout
+            req = {"jsonrpc": "2.0", "id": req_id, "method": method, "params": params}
+            proc.stdin.write(json.dumps(req) + "\n")
+            proc.stdin.flush()
+            line = proc.stdout.readline()
+            if not line:
+                raise RuntimeError(f"Bridge closed stdout before replying to {method}")
+            return rpc_result(json.loads(line), req_id, method)
+
+        try:
+            validate_server(request(1, "initialize", {"protocolVersion": MCP_VERSION}))
+            stdio_tools = tool_catalog(request(2, "tools/list", {}), "stdio")
+            mismatched = sorted(name for name in EXPECTED_TOOLS if stdio_tools[name] != http_tools.get(name))
+            if mismatched:
+                raise RuntimeError(f"HTTP and stdio tool definitions differ: {mismatched}")
+            result = request(3, "tools/call", {"name": "bezz_get_state", "arguments": {}})
+            state = json.loads(result["content"][0]["text"])
+            if not state.get("ok"):
+                raise RuntimeError("Bridge bezz_get_state failed")
+            return f"stdio init + {len(stdio_tools)} tools + bezz_get_state ok (totalChannels={state.get('totalChannels')})"
+        finally:
+            assert proc.stdin
+            proc.stdin.close()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                raise
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Complete E2E OAEI QA harness for Omarchy Rocks")
     parser.add_argument("--binary", default=str(Path.home() / ".local/bin/omarchy-rocks"), help="Path to omarchy-rocks executable")
@@ -481,67 +573,25 @@ def main() -> int:
             raise RuntimeError(f"Expected 403 on DNS-rebind Host header, got {st_rebind}")
         return "/health 200, unauth 401, wrong-tok 401, CSRF Origin 403, DNS-rebind 403"
 
-    qa.check("HTTP loopback security gates", s2_security_gates)
+    if not qa.check("HTTP loopback security gates", s2_security_gates):
+        return 1
+
+    mcp = McpHttp(port, token)
+    http_tools: dict[str, str] = {}
 
     def s2_init_and_schema() -> str:
-        init = mcp_http_rpc(port, token, "initialize")
-        srv = init.get("result", {}).get("serverInfo", {})
-        if srv.get("name") != "omarchy-rocks":
-            raise RuntimeError(f"Unexpected serverInfo: {srv}")
-        tools_resp = mcp_http_rpc(port, token, "tools/list", req_id=2)
-        tools = tools_resp.get("result", {}).get("tools", [])
-        names = {t.get("name") for t in tools}
-        missing = EXPECTED_TOOLS - names
-        if missing:
-            raise RuntimeError(f"Missing tools: {sorted(missing)}")
-        for t in tools:
-            if not str(t.get("description", "")).strip():
-                raise RuntimeError(f"Empty description for tool {t.get('name')}")
-            validate_gemini_json_schema(t.get("inputSchema", {}), f"{t.get('name')}.inputSchema")
-        return f"{len(tools)} tools valid against strict Gemini/OpenAI JSON Schema"
+        nonlocal http_tools
+        http_tools = mcp.discover()
+        return f"{len(http_tools)} tools valid against strict Gemini/OpenAI JSON Schema"
 
-    qa.check("MCP initialize, tools/list & strict JSON Schema audit", s2_init_and_schema)
+    if not qa.check("MCP initialize, tools/list & strict JSON Schema audit", s2_init_and_schema):
+        return 1
 
     # ── Surface 3: Single-Binary `--mcp-bridge` Stdio Transport ──────────────
     print("\n[Surface 3] Single-Binary --mcp-bridge Stdio Transport")
 
-    def s3_stdio_bridge() -> str:
-        # Strip OMARCHY_ROCKS_* and AIMVC_* to prove autonomous file discovery!
-        clean_env = {k: v for k, v in os.environ.items() if not k.startswith(("OMARCHY_ROCKS_", "AIMVC_"))}
-        p = subprocess.Popen(
-            [args.binary, "--mcp-bridge"],
-            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-            text=True, env=clean_env,
-        )
-        assert p.stdin and p.stdout
-        try:
-            reqs = [
-                {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
-                {"jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}},
-                {"jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": {"name": "bezz_get_state", "arguments": {}}},
-            ]
-            out_lines: list[dict[str, Any]] = []
-            for r in reqs:
-                p.stdin.write(json.dumps(r) + "\n")
-                p.stdin.flush()
-                line = p.stdout.readline().strip()
-                if not line:
-                    raise RuntimeError(f"Bridge closed stdout before replying to {r['method']}")
-                out_lines.append(json.loads(line))
-            if out_lines[0]["result"]["serverInfo"]["name"] != "omarchy-rocks":
-                raise RuntimeError(f"Bridge serverInfo mismatch: {out_lines[0]}")
-            tool_count = len(out_lines[1]["result"]["tools"])
-            if tool_count != len(EXPECTED_TOOLS):
-                raise RuntimeError(f"Bridge returned {tool_count} tools, expected {len(EXPECTED_TOOLS)}")
-            state = json.loads(out_lines[2]["result"]["content"][0]["text"])
-            if not state.get("ok"):
-                raise RuntimeError(f"Bridge bezz_get_state failed: {state}")
-            return f"stdio init + {tool_count} tools + bezz_get_state ok (totalChannels={state.get('totalChannels')})"
-        finally:
-            p.stdin.close()
-            p.wait(timeout=5)
-
-    qa.check("Stdio --mcp-bridge autonomous discovery & parity", s3_stdio_bridge)
+    if not qa.check("Stdio --mcp-bridge autonomous discovery & parity", lambda: check_bridge(args.binary, http_tools)):
+        return 1
 
     # ── Surface 4: Host OS Agent Registration (`agy mcp list`) ───────────────
     print("\n[Surface 4] Host OS Agent Registration & Consent Migration")
@@ -585,13 +635,13 @@ def main() -> int:
     qa_channel_ids: list[str] = []
     try:
         def s5_state_and_channels() -> str:
-            st = mcp_call_tool(port, token, "bezz_get_state")
+            st = mcp.call_tool("bezz_get_state")
             if not st.get("ok"):
                 raise RuntimeError(f"bezz_get_state failed: {st}")
             for key in ("drivingMode", "wheelHeld", "playbackRequested", "homeMode", "playing", "videoResolution", "connectors"):
                 if key not in st:
                     raise RuntimeError(f"bezz_get_state missing telemetry key '{key}'")
-            chs = mcp_call_tool(port, token, "bezz_list_channels")
+            chs = mcp.call_tool("bezz_list_channels")
             ids = [c.get("id") for c in chs.get("channels", [])]
             if "mvc-live" not in ids:
                 raise RuntimeError(f"mvc-live missing from channel guide: {ids}")
@@ -603,12 +653,12 @@ def main() -> int:
 
         def s5_search_create_expand_merge() -> str:
             nonlocal search_items
-            sr = mcp_call_tool(port, token, "bezz_search_sources", {"query": "ISS Earth 4K", "connectors": ["nasa"], "limit": 3})
+            sr = mcp.call_tool("bezz_search_sources", {"query": "ISS Earth 4K", "connectors": ["nasa"], "limit": 3})
             if not sr.get("ok") or not sr.get("items"):
                 raise RuntimeError(f"bezz_search_sources returned no items: {sr}")
             search_items = sr["items"]
 
-            c1 = mcp_call_tool(port, token, "bezz_create_smart_channel", {
+            c1 = mcp.call_tool("bezz_create_smart_channel", {
                 "title": "QA OAEI Smoke",
                 "query": "ISS Earth 4K",
                 "items": search_items[:2],
@@ -619,7 +669,7 @@ def main() -> int:
             id1 = c1["channelId"]
             qa_channel_ids.append(id1)
 
-            c2 = mcp_call_tool(port, token, "bezz_create_smart_channel", {
+            c2 = mcp.call_tool("bezz_create_smart_channel", {
                 "title": "QA OAEI Merge Src",
                 "query": "ISS Earth 4K",
                 "items": search_items[-1:],
@@ -630,7 +680,7 @@ def main() -> int:
             id2 = c2["channelId"]
             qa_channel_ids.append(id2)
 
-            mg = mcp_call_tool(port, token, "bezz_merge_playlists", {
+            mg = mcp.call_tool("bezz_merge_playlists", {
                 "sourceChannelId": id2,
                 "targetChannelId": id1,
                 "removeSource": True,
@@ -639,7 +689,7 @@ def main() -> int:
                 raise RuntimeError(f"bezz_merge_playlists failed: {mg}")
             qa_channel_ids.remove(id2)
 
-            ex = mcp_call_tool(port, token, "bezz_expand_playlist", {"channelId": id1, "targetNewItems": 2}, timeout=25.0)
+            ex = mcp.call_tool("bezz_expand_playlist", {"channelId": id1, "targetNewItems": 2}, timeout=25.0)
             if not ex.get("ok"):
                 raise RuntimeError(f"bezz_expand_playlist failed: {ex}")
             return f"search={len(search_items)}, created={id1}, merged & expanded (+{ex.get('addedCount', 0)})"
@@ -650,11 +700,11 @@ def main() -> int:
             if not qa_channel_ids:
                 raise RuntimeError("No temporary QA channel created")
             ch_id = qa_channel_ids[0]
-            got = mcp_call_tool(port, token, "bezz_get_playlist", {"channelId": ch_id})
+            got = mcp.call_tool("bezz_get_playlist", {"channelId": ch_id})
             if not got.get("ok") or got.get("trackCount", 0) < 2:
                 raise RuntimeError(f"bezz_get_playlist failed: {got}")
 
-            upd = mcp_call_tool(port, token, "bezz_update_playlist", {
+            upd = mcp.call_tool("bezz_update_playlist", {
                 "channelId": ch_id,
                 "title": "QA OAEI Remixed",
                 "folder": "QA",
@@ -665,19 +715,19 @@ def main() -> int:
             if not upd.get("ok") or upd.get("title") != "QA OAEI Remixed" or upd.get("playMode") != "shuffle":
                 raise RuntimeError(f"bezz_update_playlist failed: {upd}")
 
-            mv = mcp_call_tool(port, token, "bezz_reorder_playlist_tracks", {
+            mv = mcp.call_tool("bezz_reorder_playlist_tracks", {
                 "channelId": ch_id, "fromIndex": 0, "toIndex": 1,
             })
             if not mv.get("ok"):
                 raise RuntimeError(f"bezz_reorder_playlist_tracks(move) failed: {mv}")
 
-            shuf = mcp_call_tool(port, token, "bezz_shuffle_playlist", {
+            shuf = mcp.call_tool("bezz_shuffle_playlist", {
                 "channelId": ch_id, "keepCurrentFirst": True, "setPlayModeShuffle": True,
             })
             if not shuf.get("ok") or shuf.get("playMode") != "shuffle":
                 raise RuntimeError(f"bezz_shuffle_playlist failed: {shuf}")
 
-            und = mcp_call_tool(port, token, "bezz_undo_playlist_change", {})
+            und = mcp.call_tool("bezz_undo_playlist_change", {})
             if not und.get("ok"):
                 raise RuntimeError(f"bezz_undo_playlist_change failed: {und}")
 
@@ -690,7 +740,7 @@ def main() -> int:
         elif qa_channel_ids:
             def s5_tune_decode_and_controls() -> str:
                 ch_id = qa_channel_ids[0]
-                tu = mcp_call_tool(port, token, "bezz_tune_channel", {"channelId": ch_id})
+                tu = mcp.call_tool("bezz_tune_channel", {"channelId": ch_id})
                 if not tu.get("ok"):
                     raise RuntimeError(f"bezz_tune_channel failed: {tu}")
 
@@ -698,7 +748,7 @@ def main() -> int:
                 last_st: dict[str, Any] = {}
                 t0 = time.monotonic()
                 while time.monotonic() - t0 < 20.0:
-                    last_st = mcp_call_tool(port, token, "bezz_get_state")
+                    last_st = mcp.call_tool("bezz_get_state")
                     if last_st.get("playing") and last_st.get("videoResolution") and not last_st.get("errorText"):
                         break
                     time.sleep(0.6)
@@ -707,21 +757,21 @@ def main() -> int:
 
                 res_str = last_st["videoResolution"]
                 for act in ("pause", "play", "skip_track"):
-                    ctrl = mcp_call_tool(port, token, "bezz_playback_control", {"action": act})
+                    ctrl = mcp.call_tool("bezz_playback_control", {"action": act})
                     if not ctrl.get("ok"):
                         raise RuntimeError(f"bezz_playback_control({act}) failed: {ctrl}")
-                home = mcp_call_tool(port, token, "bezz_playback_control", {"action": "home"})
+                home = mcp.call_tool("bezz_playback_control", {"action": "home"})
                 if not home.get("ok"):
                     raise RuntimeError(f"bezz_playback_control(home) failed: {home}")
                 time.sleep(0.3)
-                after = mcp_call_tool(port, token, "bezz_get_state")
+                after = mcp.call_tool("bezz_get_state")
                 if not after.get("homeMode") or not after.get("playbackRequested"):
                     raise RuntimeError(f"home action should keep playback alive on Home Lunar TV: {after}")
-                stopped = mcp_call_tool(port, token, "bezz_playback_control", {"action": "stop"})
+                stopped = mcp.call_tool("bezz_playback_control", {"action": "stop"})
                 if not stopped.get("ok"):
                     raise RuntimeError(f"bezz_playback_control(stop) failed: {stopped}")
                 time.sleep(0.2)
-                after_stop = mcp_call_tool(port, token, "bezz_get_state")
+                after_stop = mcp.call_tool("bezz_get_state")
                 if after_stop.get("playbackRequested"):
                     raise RuntimeError("stop action did not clear playbackRequested")
                 return f"decoded {res_str} ({last_st.get('videoCodec', '')}), controls, Home background TV & stop verified"
@@ -732,12 +782,12 @@ def main() -> int:
             if not qa_channel_ids:
                 raise RuntimeError("No temporary QA channel created")
             ch_id = qa_channel_ids[0]
-            st = mcp_call_tool(port, token, "bezz_get_state")
+            st = mcp.call_tool("bezz_get_state")
             if st.get("drivingMode") != "autopilot":
-                unconfirmed = mcp_call_tool(port, token, "bezz_remove_channel", {"channelId": ch_id})
+                unconfirmed = mcp.call_tool("bezz_remove_channel", {"channelId": ch_id})
                 if unconfirmed.get("ok"):
                     raise RuntimeError("bezz_remove_channel succeeded without confirmed:true in Co-Drive!")
-            removed = mcp_call_tool(port, token, "bezz_remove_channel", {"channelId": ch_id, "confirmed": True})
+            removed = mcp.call_tool("bezz_remove_channel", {"channelId": ch_id, "confirmed": True})
             if not removed.get("ok"):
                 raise RuntimeError(f"bezz_remove_channel(confirmed=true) failed: {removed}")
             qa_channel_ids.remove(ch_id)
@@ -746,30 +796,30 @@ def main() -> int:
         qa.check("bezz_remove_channel confirmation gate & cleanup", s5_remove_confirmation_gate)
 
         def s5_skin_switching() -> str:
-            orig = mcp_call_tool(port, token, "bezz_get_state").get("activeSkinId", "aimvc-lunar")
+            orig = mcp.call_tool("bezz_get_state").get("activeSkinId", "aimvc-lunar")
             try:
-                sw = mcp_call_tool(port, token, "bezz_set_skin", {"skinId": "solunaria"})
+                sw = mcp.call_tool("bezz_set_skin", {"skinId": "solunaria"})
                 if not sw.get("ok") or sw.get("activeSkinId") != "solunaria":
                     raise RuntimeError(f"bezz_set_skin(solunaria) failed: {sw}")
-                st = mcp_call_tool(port, token, "bezz_get_state")
+                st = mcp.call_tool("bezz_get_state")
                 if st.get("activeSkinId") != "solunaria":
                     raise RuntimeError(f"State did not reflect solunaria: {st}")
                 preroll_title = st.get("currentPrerollTitle", "")
                 if "Astrolabe" not in preroll_title and "Ziggurat" not in preroll_title and "Lyre" not in preroll_title:
                     raise RuntimeError(f"Solunaria skin did not activate Solunaria bumper pack: {preroll_title!r}")
-                bad = mcp_call_tool(port, token, "bezz_set_skin", {"skinId": "nonexistent-skin-xyz"})
+                bad = mcp.call_tool("bezz_set_skin", {"skinId": "nonexistent-skin-xyz"})
                 if bad.get("ok"):
                     raise RuntimeError(f"Unknown skin unexpectedly succeeded: {bad}")
                 return f"solunaria active (bumper={preroll_title!r}), unknown rejected, restored {orig}"
             finally:
-                mcp_call_tool(port, token, "bezz_set_skin", {"skinId": orig or "aimvc-lunar"})
+                mcp.call_tool("bezz_set_skin", {"skinId": orig or "aimvc-lunar"})
 
         qa.check("bezz_set_skin live hot-swap & skin bumper sync", s5_skin_switching)
     finally:
         # Guaranteed cleanup so Tony's real playlists are never polluted.
         for leftover in list(qa_channel_ids):
             try:
-                mcp_call_tool(port, token, "bezz_remove_channel", {"channelId": leftover, "confirmed": True})
+                mcp.call_tool("bezz_remove_channel", {"channelId": leftover, "confirmed": True})
             except Exception:
                 pass
 
@@ -777,18 +827,18 @@ def main() -> int:
     print("\n[Surface 6] Multi-Protocol LAN Casting & Opt-In Relay Security")
 
     def s6_cast_e2e() -> str:
-        targets = mcp_call_tool(port, token, "bezz_list_cast_targets", {"refresh": False})
+        targets = mcp.call_tool("bezz_list_cast_targets", {"refresh": False})
         if not targets.get("ok"):
             raise RuntimeError(f"bezz_list_cast_targets failed: {targets}")
-        started = mcp_call_tool(port, token, "bezz_cast_to_device", {"deviceId": "lan_web"})
+        started = mcp.call_tool("bezz_cast_to_device", {"deviceId": "lan_web"})
         try:
             if not started.get("ok") or not started.get("relayActive"):
                 raise RuntimeError(f"bezz_cast_to_device(lan_web) failed: {started}")
             if "relayUrl" in started or "relayUrl" in targets:
                 raise RuntimeError("Security regression: secret ?t= relayUrl must not be exposed in MCP responses")
         finally:
-            stopped = mcp_call_tool(port, token, "bezz_stop_cast")
-            mcp_call_tool(port, token, "bezz_playback_control", {"action": "stop"})
+            stopped = mcp.call_tool("bezz_stop_cast")
+            mcp.call_tool("bezz_playback_control", {"action": "stop"})
         if not stopped.get("ok") or stopped.get("relayActive"):
             raise RuntimeError(f"bezz_stop_cast did not tear down relay: {stopped}")
         return f"lanIp={targets.get('lanIp')} devs={len(targets.get('devices', []))} relay start + secret-URL redaction + teardown ok"
