@@ -137,8 +137,8 @@ omarchy-rocks --version           # Print version (headless-safe)
 # Optional systemd user socket activation
 systemctl --user enable --now omarchy-rocks-acp.socket omarchy-rocks-mcp.socket omarchy-rocks-control.socket
 
-# Full 8-surface live E2E QA harness
-./bin/qa-oaei
+# Live QA leaves test playlists in the running desktop. Use a disposable Co-Drive profile.
+./bin/qa-oaei --disposable-profile
 
 # Validate desktop entry & AppStream metadata
 desktop-file-validate share/omarchy-rocks.desktop
