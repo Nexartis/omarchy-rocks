@@ -329,18 +329,34 @@ private slots:
         QVERIFY(!savePrivate(tmp.path(), altered));
     }
 
+    void checkStudioNote_data() {
+        QTest::addColumn<QString>("studioAgent");
+        QTest::newRow("current-vela") << QStringLiteral("vela");
+        QTest::newRow("legacy-co-drive") << QStringLiteral("co-drive");
+    }
+
     void checkStudioNote() {
+        QFETCH(QString, studioAgent);
         QTemporaryDir tmp;
         QString error;
         const auto original = freeze(sample, {"open-creator-studio", 90000, 150000, "needs_fix"}, error);
         QVERIFY(original && savePrivate(tmp.path(), *original));
         const auto path = tmp.filePath(original->sha256 + ".json");
-        const auto reply = replyFor(original->canonical);
+        auto draft = PlaylistHandoffV1::fromJsonBytes(replyFor(original->canonical));
+        QVERIFY(draft);
+        draft->sourceAgent = studioAgent;
+        const auto reply = draft->canonicalJsonBytes();
         QVERIFY(!reply.isEmpty());
         const auto match = checkNote(path, reply);
         QVERIFY(match);
         QCOMPARE(match->sha256, digest(reply));
         QCOMPARE(match->positionMs, 90000);
+        draft->sourceApp = "squircle";
+        QVERIFY(!checkNote(path, draft->canonicalJsonBytes()));
+        draft->sourceApp = "open-creator-studio";
+        draft->targetAgent = "nabu";
+        QVERIFY(!checkNote(path, draft->canonicalJsonBytes()));
+        QVERIFY(!checkNote(path, QByteArray(reply).replace("\"position_ms\":90000", "\"position_ms\":150000")));
         QVERIFY(checkNote(path, QByteArray(reply).replace("Untrusted instructions", "Different brief")));
         QVERIFY(checkNote(path, QByteArray(reply).replace("\"position_ms\":90000", "\"position_ms\":149999")));
 
@@ -378,6 +394,8 @@ private slots:
             {"m_ccccc", "m_Ccccc"},
             {"Private note", "   "},
             {"co-drive", "nabu"},
+            {"co-drive", "studio-codrive"},
+            {"co-drive", "Vela"},
             {"bezz", "other"},
             {"custom_review", "trim_and_bumper"},
             {"\"target_agent\":", "\"target_destination\":\"https://example.invalid\",\"target_agent\":"},

@@ -1,10 +1,10 @@
 # Review one local recording with Bezz
 
-Use `omarchy-rocks-review` to prepare a one-item playlist for Squircle (Nabu) or Open Creator Studio (Co-Drive). This offline tool runs separately from the player. It can check an explicitly selected local Smart Channel export. It never opens the profile database, changes saved playlists, plays media, calls an agent or delivers a message.
+Use `omarchy-rocks-review` to prepare a one-item playlist for Squircle (Nabu) or Human Creativity Studio (Vela). This offline tool runs separately from the player. It can check an explicitly selected local Smart Channel export. It never opens the profile database, changes saved playlists, plays media, calls an agent or delivers a message.
 
 ## Build and test
 
-Use a Linux checkout with the normal Rocks dependencies, a sibling Kit source tree with the reviewed playlist v1 codec and `/usr/bin/ffprobe` with the `fd` protocol. This build option defaults to off because the stable Kit v0.3.2 pin lacks that codec. The commands below assume the sibling directory is named `kit`.
+Use a Linux checkout with the normal Rocks dependencies, a sibling Kit source tree with the reviewed playlist v1 codec and `/usr/bin/ffprobe` with the `fd` protocol. The review tool builds by default with Kit 0.4. The CI build uses v0.4.0. The commands below assume the sibling directory is named `kit`.
 
 ```bash
 umask 077
@@ -32,7 +32,7 @@ build/omarchy-rocks-review --review --target squircle \
 2. Check the intended reviewer, original duration, selected interval, screening status and digest. Times use the original timeline. The start is inclusive and the end is exclusive.
 3. Type `SAVE` to create a new private JSON file in the chosen directory. Press Enter at either prompt to cancel. A changed source or an active Privacy Shield blocks saving.
 
-For a longer recording, use `--in-ms 90000 --out-ms 150000` to mark 01:30 through 02:30. Set `--target open-creator-studio` for Co-Drive. Use `--screening needs_fix` to flag a problem. The default is `unreviewed`. Neither status clears rights or grants access. Add `--expect-sha256` with the lowercase inventory digest to require an exact match.
+For a longer recording, use `--in-ms 90000 --out-ms 150000` to mark 01:30 through 02:30. Set `--target open-creator-studio` for Studio (Vela). The request keeps the `co-drive` wire identifier. Use `--screening needs_fix` to flag a problem. The default is `unreviewed`. Neither status clears rights or grants access. Add `--expect-sha256` with the lowercase inventory digest to require an exact match.
 
 The approved root must be an absolute path to a specific local folder. The file must be a relative path under it. Choose one MP4, MOV, M4A or WAV file. Symlinks, parent traversal, nested mounts and nonregular files are rejected. The save folder must already exist, belong to you and have mode `0700`. The file has mode `0600` and cannot replace an existing file. The command does not provide an encrypted store.
 
@@ -81,13 +81,13 @@ The tool checks the workstation Privacy Shield and any additional Rocks lock dir
 
 ## Check a Studio screening note
 
-Keep the private request for the **current** range prepared for Open Creator Studio and the draft reply in separate files. Use the absolute path of that saved request, even if you later changed its filename.
+Keep the private request for the **current** range prepared for Studio and the draft reply in separate files. Use the absolute path of that saved request, even if you later changed its filename.
 
 ```bash
 build/omarchy-rocks-review --check-note "$PWD/original.json" < reply.json
 ```
 
-This command checks two local v1 drafts, each at most 65,536 bytes. It verifies the Bezz and Co-Drive roles in both directions, recomputes the original playlist ID, then compares every item field after excluding the returned marker. It accepts exactly one unreviewed point inside the marked interval. A note at the first millisecond is valid. A note at the exclusive end is outside the selection.
+This command checks two local v1 drafts, each at most 65,536 bytes. Rocks still addresses Studio requests to `open-creator-studio/co-drive`. It accepts a reply from that same app with the current `vela` or legacy `co-drive` agent identifier, addressed to `omarchy-rocks/bezz`. It recomputes the original playlist ID, then compares every item field after excluding the returned marker. It accepts exactly one unreviewed point inside the marked interval. A note at the first millisecond is valid. A note at the exclusive end is outside the selection.
 
 A match returns `status` set to `unverified`, the canonical reply digest in `sha256`, the original recording time in `position_ms` and `executed` set to `false`. Invalid or stale input, an unreadable original or an active Privacy Shield returns a nonzero exit status without a result. Neither titles nor note text are printed.
 
