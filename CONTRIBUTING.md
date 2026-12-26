@@ -28,8 +28,11 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build-asan --output-on-failure
 # Offline HTTP and stdio contract tests (synthetic responses, no desktop required)
 python3 -I -B tests/test_qa_oaei.py
 
-# Live 8-surface OAEI E2E QA harness (requires running omarchy-rocks instance)
-./bin/qa-oaei
+# Use a running disposable Co-Drive desktop with the wheel released.
+# The flag acknowledges the profile. It does not isolate the desktop for you.
+# Leave removal requests unapproved. Discard the profile after checking the reported fixture IDs.
+# Verify approved deletion and destructive merges separately in the trusted UI.
+./bin/qa-oaei --disposable-profile
 
 # Static QML lint (must stay clean of layout/property/shadowing warnings)
 /usr/lib/qt6/bin/qmllint -I src -I build/omarchy-kit-build/qml --unqualified disable src/Main.qml src/OmarchyUI/*.qml src/views/*.qml
@@ -71,7 +74,7 @@ cmake --install build --prefix ~/.local
 
 - [ ] `./bin/test -V` passes 100% with 0 compiler and 0 QML warnings
 - [ ] ASan+UBSan `build-asan/` passes `ctest --output-on-failure`
-- [ ] `./bin/qa-oaei` passes all 8 live surfaces
+- [ ] `./bin/qa-oaei --disposable-profile` passes all 8 live surfaces
 - [ ] `qmllint`, `desktop-file-validate share/omarchy-rocks.desktop`, and `appstreamcli validate --no-net share/omarchy-rocks.metainfo.xml` report 0 warnings
 - [ ] `ldd build/omarchy-rocks` links `libsqlcipher.so.0` only (`libsqlite3=0`)
 - [ ] Visual changes verified with `omarchy agent look app` (quarter-tile + desktop + `catppuccin-latte` light + RTL)

@@ -8,13 +8,13 @@ Exercises every live OAEI surface against the running `omarchy-rocks` desktop ap
   3. Single-binary `--mcp-bridge` stdio transport parity (autonomous runtime.json + token discovery)
   4. Host OS agent registration (`agy mcp list`) & consent migration (`mcpServerName == "omarchy-rocks"`)
   5. Live Bezz MCP tools E2E round-trip (state, channels, search, create, expand, merge, tune+decode,
-     playback controls + home, Co-Drive delete confirmation gate + cleanup)
+     playback controls + home, Co-Drive delete refusal and retained fixture report)
   6. Multi-protocol LAN Casting OAEI tools + opt-in LAN Web Receiver security (403/200/OPTIONS CORS)
   7. Live `agy acp` end-to-end Bezz agent turns (BOTH registered MCP and inline session/new mcpServers)
   8. Offscreen multi-aspect layout smoke (`QT_QPA_PLATFORM=offscreen` zero-warning check)
 
 Usage:
-  ./bin/qa-oaei [--skip-acp] [--skip-playback] [--skip-visual] [--binary /path/to/omarchy-rocks]
+  ./bin/qa-oaei --disposable-profile [--skip-acp] [--skip-playback] [--skip-visual] [--binary /path/to/omarchy-rocks]
 """
 
 from __future__ import annotations
@@ -464,8 +464,61 @@ def check_bridge(binary: str, http_tools: dict[str, str]) -> str:
                 raise
 
 
+def qa_consent() -> dict[str, bool]:
+    path = xdg_path("XDG_CONFIG_HOME", ".config") / "omarchy-rocks" / "agent-os-consent.json"
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+        raise RuntimeError("Expected private desktop consent")
+    consent = json.loads(path.read_text(encoding="utf-8"))
+    scopes = consent.get("scopes")
+    if (consent.get("decision") != "granted" or consent.get("mcpServerName") != "omarchy-rocks"
+            or consent.get("mcpRegistered") is not True or not isinstance(scopes, dict)
+            or scopes.get("external_mcp_register") is not True or scopes.get("safe_local_writes") is not True):
+        raise RuntimeError("Missing desktop consent for registered MCP and local QA writes")
+    return scopes
+
+
+def codrive_state(mcp: McpHttp) -> dict[str, Any]:
+    state = mcp.call_tool("bezz_get_state")
+    if (state.get("ok") is not True or state.get("drivingMode") != "codrive"
+            or state.get("wheelHeld") is not False):
+        raise RuntimeError("Requires Co-Drive with the wheel released on a disposable profile")
+    return state
+
+
+def playback_telemetry(state: dict[str, Any]) -> bool:
+    keys = {"playbackRequested", "homeMode", "playing", "videoResolution"}
+    if keys.intersection(state) and not keys.issubset(state):
+        raise RuntimeError("Incomplete playback telemetry")
+    return keys.issubset(state)
+
+
+def require_playlist(mcp: McpHttp, channel_id: str) -> None:
+    playlist = mcp.call_tool("bezz_get_playlist", {"channelId": channel_id})
+    if playlist.get("ok") is not True or playlist.get("channelId") != channel_id:
+        raise RuntimeError("Expected the same disposable playlist to remain available")
+
+
+def check_removal_refusals(mcp: McpHttp, channel_id: str) -> str:
+    # A tool argument cannot substitute for a trusted UI decision.
+    for extra in ({}, {"confirmed": True}):
+        require_playlist(mcp, channel_id)
+        codrive_state(mcp)
+        reply = mcp.call_tool("bezz_remove_channel", {"channelId": channel_id, **extra})
+        if reply.get("ok") is not False or reply.get("error") not in (
+            "exception_gate_required", "operator_confirmation_required",
+        ):
+            raise RuntimeError("Expected an explicit Co-Drive approval requirement")
+        require_playlist(mcp, channel_id)
+    return "Both deletion requests refused. Playlist retained."
+
+
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Complete E2E OAEI QA harness for Omarchy Rocks")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Complete E2E OAEI QA harness for Omarchy Rocks")
+    parser.add_argument(
+        "--disposable-profile", action="store_true", required=True,
+        help="Confirm the running desktop uses a disposable profile. QA playlists will remain.",
+    )
     parser.add_argument("--binary", default=str(Path.home() / ".local/bin/omarchy-rocks"), help="Path to omarchy-rocks executable")
     parser.add_argument("--skip-acp", action="store_true", help="Skip live agy acp LLM turn tests")
     parser.add_argument("--skip-playback", action="store_true", help="Skip live stream playback & decode verification")
@@ -620,34 +673,33 @@ def main() -> int:
         if stale_legacy:
             raise RuntimeError(f"Stale legacy MCP entry still present in agy mcp list: {stale_legacy}")
 
-        consent_path = xdg_path("XDG_CONFIG_HOME", ".config") / "omarchy-rocks" / "agent-os-consent.json"
-        if consent_path.exists():
-            consent = json.loads(consent_path.read_text(encoding="utf-8"))
-            if consent.get("mcpServerName") != "omarchy-rocks":
-                raise RuntimeError(f"agent-os-consent.json still has mcpServerName={consent.get('mcpServerName')!r}")
+        qa_consent()
         return f"omarchy-rocks enabled -> {rocks_cmd}, 0 stale legacy entries"
 
-    qa.check("agy MCP registration & consent serverName", s4_agy_registration)
+    if not qa.check("agy MCP registration & consent serverName", s4_agy_registration):
+        return 1
 
     # ── Surface 5: Live Bezz MCP Tools Round-Trip ────────────────────────────
     print("\n[Surface 5] Live Bezz MCP Tools E2E Round-Trip")
 
     qa_channel_ids: list[str] = []
     try:
+        telemetry = False
+
         def s5_state_and_channels() -> str:
-            st = mcp.call_tool("bezz_get_state")
-            if not st.get("ok"):
-                raise RuntimeError(f"bezz_get_state failed: {st}")
-            for key in ("drivingMode", "wheelHeld", "playbackRequested", "homeMode", "playing", "videoResolution", "connectors"):
-                if key not in st:
-                    raise RuntimeError(f"bezz_get_state missing telemetry key '{key}'")
+            nonlocal telemetry
+            st = codrive_state(mcp)
+            if "connectors" not in st:
+                raise RuntimeError("Missing connector state")
+            telemetry = playback_telemetry(st) and qa_consent().get("live_telemetry_spotlight") is True
             chs = mcp.call_tool("bezz_list_channels")
             ids = [c.get("id") for c in chs.get("channels", [])]
             if "mvc-live" not in ids:
                 raise RuntimeError(f"mvc-live missing from channel guide: {ids}")
             return f"mode={st['drivingMode']} harness={st.get('effectiveHarness')} channels={len(ids)}"
 
-        qa.check("bezz_get_state & bezz_list_channels", s5_state_and_channels)
+        if not qa.check("bezz_get_state & bezz_list_channels", s5_state_and_channels):
+            return 1
 
         search_items: list[dict[str, Any]] = []
 
@@ -678,23 +730,26 @@ def main() -> int:
             if not c2.get("ok") or not c2.get("channelId"):
                 raise RuntimeError(f"bezz_create_smart_channel #2 failed: {c2}")
             id2 = c2["channelId"]
+            if id1 == id2:
+                raise RuntimeError("Expected two distinct QA playlists")
             qa_channel_ids.append(id2)
 
             mg = mcp.call_tool("bezz_merge_playlists", {
                 "sourceChannelId": id2,
                 "targetChannelId": id1,
-                "removeSource": True,
+                "removeSource": False,
             })
             if not mg.get("ok"):
                 raise RuntimeError(f"bezz_merge_playlists failed: {mg}")
-            qa_channel_ids.remove(id2)
+            require_playlist(mcp, id2)
 
             ex = mcp.call_tool("bezz_expand_playlist", {"channelId": id1, "targetNewItems": 2}, timeout=25.0)
             if not ex.get("ok"):
                 raise RuntimeError(f"bezz_expand_playlist failed: {ex}")
             return f"search={len(search_items)}, created={id1}, merged & expanded (+{ex.get('addedCount', 0)})"
 
-        qa.check("search -> create -> merge -> expand", s5_search_create_expand_merge)
+        if not qa.check("search -> create -> merge -> expand", s5_search_create_expand_merge):
+            return 1
 
         def s5_crate_management() -> str:
             if not qa_channel_ids:
@@ -733,9 +788,12 @@ def main() -> int:
 
             return f"get + update + reorder + shuffle + undo verified on {ch_id}"
 
-        qa.check("crate management (get/update/reorder/shuffle/undo)", s5_crate_management)
+        if not qa.check("crate management (get/update/reorder/shuffle/undo)", s5_crate_management):
+            return 1
 
-        if args.skip_playback:
+        if not telemetry:
+            qa.skip("Tune + live decode + playback controls + home", "playback telemetry withheld")
+        elif args.skip_playback:
             qa.skip("Tune + live decode + playback controls + home", "--skip-playback set")
         elif qa_channel_ids:
             def s5_tune_decode_and_controls() -> str:
@@ -781,19 +839,10 @@ def main() -> int:
         def s5_remove_confirmation_gate() -> str:
             if not qa_channel_ids:
                 raise RuntimeError("No temporary QA channel created")
-            ch_id = qa_channel_ids[0]
-            st = mcp.call_tool("bezz_get_state")
-            if st.get("drivingMode") != "autopilot":
-                unconfirmed = mcp.call_tool("bezz_remove_channel", {"channelId": ch_id})
-                if unconfirmed.get("ok"):
-                    raise RuntimeError("bezz_remove_channel succeeded without confirmed:true in Co-Drive!")
-            removed = mcp.call_tool("bezz_remove_channel", {"channelId": ch_id, "confirmed": True})
-            if not removed.get("ok"):
-                raise RuntimeError(f"bezz_remove_channel(confirmed=true) failed: {removed}")
-            qa_channel_ids.remove(ch_id)
-            return "unconfirmed refused + confirmed delete succeeded"
+            return check_removal_refusals(mcp, qa_channel_ids[0])
 
-        qa.check("bezz_remove_channel confirmation gate & cleanup", s5_remove_confirmation_gate)
+        if not qa.check("bezz_remove_channel requires operator approval", s5_remove_confirmation_gate):
+            return 1
 
         def s5_skin_switching() -> str:
             orig = mcp.call_tool("bezz_get_state").get("activeSkinId", "aimvc-lunar")
@@ -814,14 +863,14 @@ def main() -> int:
             finally:
                 mcp.call_tool("bezz_set_skin", {"skinId": orig or "aimvc-lunar"})
 
-        qa.check("bezz_set_skin live hot-swap & skin bumper sync", s5_skin_switching)
+        if telemetry:
+            qa.check("bezz_set_skin live hot-swap & skin bumper sync", s5_skin_switching)
+        else:
+            qa.skip("bezz_set_skin live hot-swap & skin bumper sync", "playback telemetry withheld")
     finally:
-        # Guaranteed cleanup so Tony's real playlists are never polluted.
-        for leftover in list(qa_channel_ids):
-            try:
-                mcp.call_tool("bezz_remove_channel", {"channelId": leftover, "confirmed": True})
-            except Exception:
-                pass
+        if qa_channel_ids:
+            print("  [REVIEW] Discard the disposable profile after testing. "
+                  f"Created playlists (no automatic cleanup): {json.dumps(qa_channel_ids)}")
 
     # ── Surface 6: Multi-Protocol LAN Casting OAEI Tools ─────────────────────
     print("\n[Surface 6] Multi-Protocol LAN Casting & Opt-In Relay Security")
@@ -838,7 +887,8 @@ def main() -> int:
                 raise RuntimeError("Security regression: secret ?t= relayUrl must not be exposed in MCP responses")
         finally:
             stopped = mcp.call_tool("bezz_stop_cast")
-            mcp.call_tool("bezz_playback_control", {"action": "stop"})
+            if telemetry and not args.skip_playback:
+                mcp.call_tool("bezz_playback_control", {"action": "stop"})
         if not stopped.get("ok") or stopped.get("relayActive"):
             raise RuntimeError(f"bezz_stop_cast did not tear down relay: {stopped}")
         return f"lanIp={targets.get('lanIp')} devs={len(targets.get('devices', []))} relay start + secret-URL redaction + teardown ok"
@@ -848,12 +898,22 @@ def main() -> int:
     # ── Surface 7: Live `agy acp` End-to-End Bezz Turns ──────────────────────
     print("\n[Surface 7] Live agy ACP End-to-End Bezz Turns")
 
-    if args.skip_acp:
-        qa.skip("Live agy acp (registered MCP)", "--skip-acp set")
-        qa.skip("Live agy acp (inline session/new mcpServers)", "--skip-acp set")
-    else:
-        qa.check("Live agy acp turn (registered omarchy-rocks MCP)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=False))
-        qa.check("Live agy acp turn (inline session/new mcpServers)", lambda: run_live_acp_turn(runtime, token, args.binary, inline_mcp=True))
+    for inline, label in ((False, "registered MCP"), (True, "inline session/new mcpServers")):
+        name = f"Live agy acp turn ({label})"
+        if args.skip_acp or not telemetry:
+            qa.skip(name, "--skip-acp set" if args.skip_acp else "playback telemetry withheld")
+            continue
+        try:
+            scopes = qa_consent()
+            if (scopes.get("os_agent_acp") is not True or scopes.get("live_telemetry_spotlight") is not True
+                    or not playback_telemetry(codrive_state(mcp))):
+                qa.skip(name, "ACP or playback telemetry withheld")
+                continue
+        except (OSError, ValueError, RuntimeError) as exc:
+            print(f"  [FAIL] ACP preflight — {exc}")
+            return 1
+        if not qa.check(name, lambda inline=inline: run_live_acp_turn(runtime, token, args.binary, inline_mcp=inline)):
+            return 1
 
     # ── Surface 8: Offscreen Multi-Aspect Visual Regression ──────────────────
     print("\n[Surface 8] Offscreen Multi-Aspect Layout & Zero-Warning Smoke")
