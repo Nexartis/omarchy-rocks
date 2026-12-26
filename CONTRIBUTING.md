@@ -29,6 +29,9 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir build-asan --output-on-failure
 python3 -I -B tests/test_qa_oaei.py
 
 # Use a running disposable Co-Drive desktop with the wheel released.
+# Use an in-process daemon on a dedicated session bus with the primary MPRIS2
+# name available. The GUI PID needs a visible Hyprland window and at least
+# one readable user journal entry since launch. Missing evidence stops the run.
 # The flag acknowledges the profile. It does not isolate the desktop for you.
 # Leave removal requests unapproved. Discard the profile after checking the reported fixture IDs.
 # Verify approved deletion and destructive merges separately in the trusted UI.
