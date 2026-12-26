@@ -2,7 +2,11 @@
 
 import io
 import json
+import os
 import runpy
+import stat
+import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
@@ -103,6 +107,135 @@ class PlaylistTests(unittest.TestCase):
         self.assertTrue(qa["playback_telemetry"]({
             "playing": False, "homeMode": True, "playbackRequested": False, "videoResolution": "",
         }))
+
+
+class DesktopEvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.pid = os.getpid()
+        self.journal = json.dumps({"_PID": str(self.pid), "MESSAGE": "Started"})
+        self.window = {"pid": self.pid, "class": "omarchy-rocks", "mapped": True,
+                       "hidden": False, "size": [1280, 760]}
+
+    def test_journal_requires_readable_live_rows(self):
+        with patch("subprocess.run", return_value=Mock(returncode=0, stdout=self.journal)) as run:
+            self.assertIn("1 journal", qa["check_journal"](self.pid))
+            args = run.call_args.args[0]
+            self.assertIn("--user", args)
+            self.assertIn("--boot", args)
+            self.assertIn(f"_PID={self.pid}", args)
+            self.assertTrue(any(arg.startswith("--since=@") for arg in args))
+        for raw in ("", "  ", "-- No entries --", "{}",
+                    json.dumps({"_PID": "0", "MESSAGE": "Started"}),
+                    json.dumps({"_PID": str(self.pid), "MESSAGE": None}),
+                    self.journal + "\n" + self.journal.replace("Started", "QML TypeError: private details")):
+            with self.subTest(raw=raw), patch("subprocess.run", return_value=Mock(returncode=0, stdout=raw)):
+                with self.assertRaises((RuntimeError, ValueError)) as error:
+                    qa["check_journal"](self.pid)
+                self.assertNotIn("private details", str(error.exception))
+
+    def test_hyprland_requires_visible_window_for_exact_pid(self):
+        with patch("subprocess.run", return_value=Mock(returncode=0, stdout=json.dumps([self.window]))):
+            self.assertIn("1280x760", qa["check_hyprland"](self.pid))
+        for data in ({}, [], [{**self.window, "pid": self.pid + 1}],
+                     [{**self.window, "mapped": False}], [{**self.window, "hidden": True}],
+                     [{**self.window, "size": [0, 0]}], [{**self.window, "size": [True, 80]}]):
+            result = Mock(returncode=0, stdout=json.dumps(data))
+            with (
+                self.subTest(data=data),
+                patch("subprocess.run", return_value=result),
+                self.assertRaises((TypeError, RuntimeError)),
+            ):
+                qa["check_hyprland"](self.pid)
+
+    def test_mpris_requires_matching_bus_owner_and_identity(self):
+        resolved = 's ":1.42"'
+        owner = f"u {self.pid}"
+        identity = 's "Omarchy Rocks"'
+        replies = (resolved, owner, identity, resolved)
+        with patch("subprocess.run", side_effect=[Mock(returncode=0, stdout=s) for s in replies]) as run:
+            self.assertIn("Omarchy Rocks", qa["check_mpris"](self.pid))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands[0][-3:], ("GetNameOwner", "s", "org.mpris.MediaPlayer2.omarchy_rocks"))
+        self.assertEqual(commands[1][-3:], ("GetConnectionUnixProcessID", "s", ":1.42"))
+        self.assertEqual(commands[2][2:4], ("get-property", ":1.42"))
+        self.assertEqual(commands[3], commands[0])
+        for seq in (['s "other"'], [resolved, "u 0"], [resolved, owner, ""],
+                    [resolved, owner, 's "Another player"'], [resolved, owner, identity, 's ":1.43"']):
+            with self.subTest(replies=seq), patch("subprocess.run", side_effect=[
+                Mock(returncode=0, stdout=s) for s in seq
+            ]), self.assertRaises(RuntimeError):
+                qa["check_mpris"](self.pid)
+
+    def test_private_files_are_verified_before_reading(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "fixture"
+            path.write_text("sample", encoding="utf-8")
+            path.chmod(0o600)
+            self.assertEqual(qa["private_text"](path), "sample")
+            link = path.with_name("link")
+            link.symlink_to(path)
+            with self.assertRaises(OSError):
+                qa["private_text"](link)
+            path.write_bytes(bytes([255]))
+            path.chmod(0o640)
+            with self.assertRaisesRegex(RuntimeError, "owned 0600"):
+                qa["private_text"](path)
+
+    def test_missing_failed_empty_and_timed_out_commands_cannot_pass(self):
+        for check, valid in (("check_journal", self.journal), ("check_hyprland", json.dumps([self.window])),
+                             ("check_mpris", f"u {self.pid}")):
+            for output in (FileNotFoundError(), subprocess.TimeoutExpired("probe", 5),
+                           Mock(returncode=1, stdout=valid, stderr="private details"), Mock(returncode=0, stdout="")):
+                with self.subTest(check=check, output=output), patch("subprocess.run", side_effect=[output]):
+                    with self.assertRaises((RuntimeError, FileNotFoundError, subprocess.TimeoutExpired)) as error:
+                        qa[check](self.pid)
+                    self.assertNotIn("private details", str(error.exception))
+
+    def test_unverified_profile_files_block_http(self):
+        for info in (FileNotFoundError(), Mock(st_uid=os.getuid(), st_mode=stat.S_IFLNK | 0o600),
+                     Mock(st_uid=os.getuid(), st_mode=stat.S_IFREG | 0o640),
+                     Mock(st_uid=os.getuid() + 1, st_mode=stat.S_IFREG | 0o600)):
+            fake = {
+                "load_live_runtime": lambda: ({"port": 1, "pid": self.pid}, "fixture"),
+                "check_journal": Mock(return_value="ok"),
+                "check_hyprland": Mock(return_value="ok"),
+                "check_mpris": Mock(return_value="ok"),
+                "raw_http_request": Mock(),
+            }
+            with (
+                self.subTest(info=info),
+                patch.dict(qa["main"].__globals__, fake),
+                patch("sys.argv", ["qa-oaei", "--disposable-profile"]),
+                patch("sys.stdout", new_callable=io.StringIO) as output,
+                patch.object(Path, "lstat", side_effect=[info]),
+            ):
+                self.assertEqual(qa["main"](), 1)
+            self.assertIn("[FAIL] Live process", output.getvalue())
+            fake["raw_http_request"].assert_not_called()
+
+    def test_main_reports_all_desktop_results_and_stops_before_http(self):
+        info = Mock(st_mode=stat.S_IFREG | 0o600, st_uid=os.getuid())
+        fake = {
+            "load_live_runtime": lambda: ({"port": 1, "pid": self.pid}, "fixture"),
+            "check_journal": Mock(side_effect=RuntimeError("missing journal")),
+            "check_hyprland": Mock(side_effect=RuntimeError("missing window")),
+            "check_mpris": Mock(return_value="ok"),
+            "raw_http_request": Mock(),
+        }
+        with (
+            patch.dict(qa["main"].__globals__, fake),
+            patch("sys.argv", ["qa-oaei", "--disposable-profile"]),
+            patch("sys.stdout", new_callable=io.StringIO) as output,
+            patch.object(Path, "lstat", return_value=info),
+        ):
+            self.assertEqual(qa["main"](), 1)
+        report = output.getvalue()
+        self.assertIn("[PASS] Live process", report)
+        self.assertIn("[FAIL] Journald", report)
+        self.assertIn("[FAIL] Hyprland", report)
+        self.assertIn("[PASS] MPRIS2", report)
+        self.assertNotIn("[Surface 2]", report)
+        fake["raw_http_request"].assert_not_called()
 
 
 class DesktopFlowTests(unittest.TestCase):

@@ -111,15 +111,24 @@ def xdg_path(env_key: str, fallback_rel: str) -> Path:
     return Path(base) if base else Path.home() / fallback_rel
 
 
+def private_text(path: Path) -> str:
+    # Check the same descriptor we read. Never follow a final symlink or wait on a FIFO.
+    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+    with os.fdopen(os.open(path, flags), encoding="utf-8") as stream:
+        info = os.fstat(stream.fileno())
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise RuntimeError(f"Expected an owned 0600 regular file for {path.name}")
+        return stream.read()
+
+
 def load_live_runtime() -> tuple[dict[str, Any], str]:
     rt_path = xdg_path("XDG_STATE_HOME", ".local/state") / "omarchy-rocks" / "runtime.json"
     tok_path = xdg_path("XDG_DATA_HOME", ".local/share") / "omarchy-rocks" / "agent-os-token"
-    if not rt_path.exists():
-        raise RuntimeError(f"runtime.json not found at {rt_path} — is omarchy-rocks running?")
-    if not tok_path.exists():
-        raise RuntimeError(f"agent-os-token not found at {tok_path}")
-    runtime = json.loads(rt_path.read_text(encoding="utf-8"))
-    token = tok_path.read_text(encoding="utf-8").strip()
+    runtime = json.loads(private_text(rt_path))
+    token = private_text(tok_path).strip()
+    if not token:
+        raise RuntimeError("Empty runtime token")
     return runtime, token
 
 
@@ -513,6 +522,76 @@ def check_removal_refusals(mcp: McpHttp, channel_id: str) -> str:
     return "Both deletion requests refused. Playlist retained."
 
 
+def desktop_output(*args: str) -> str:
+    # Keep child diagnostics and user journal contents out of the QA report.
+    result = subprocess.run(args, capture_output=True, text=True, timeout=5, check=False)
+    if result.returncode:
+        raise RuntimeError(f"{args[0]} exited with status {result.returncode}")
+    if not result.stdout.strip():
+        raise RuntimeError(f"{args[0]} returned no evidence for the live desktop")
+    return result.stdout.strip()
+
+
+def check_journal(pid: int) -> str:
+    # Match the GUI itself, including sessions launched outside a named systemd unit.
+    # Field 22 of /proc/PID/stat is the start time in clock ticks since boot.
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()
+    started = time.time() - time.clock_gettime(time.CLOCK_BOOTTIME) + int(fields[19]) / os.sysconf("SC_CLK_TCK")
+    rows = desktop_output(
+        "journalctl", "--user", "--boot", f"--since=@{int(started)}", f"_PID={pid}",
+        "--quiet", "--no-pager", "--output=json", "--output-fields=_PID,MESSAGE",
+    ).splitlines()
+    for line in rows:
+        row = json.loads(line)
+        if not isinstance(row, dict) or row.get("_PID") != str(pid):
+            raise RuntimeError("Unexpected journal entry for the live PID")
+        message = row.get("MESSAGE")
+        if not isinstance(message, str) or not message.strip():
+            raise RuntimeError("Unreadable journal message for the live PID")
+        if any(tok in message for tok in ("qrc:/", "QML ", "TypeError:", "ReferenceError:", "is not declared")):
+            raise RuntimeError("QML warning or error in the live desktop journal")
+    return f"{len(rows)} journal entries for PID {pid}, 0 QML warnings/errors"
+
+
+def check_hyprland(pid: int) -> str:
+    clients = json.loads(desktop_output("hyprctl", "clients", "-j"))
+    if not isinstance(clients, list):
+        raise TypeError("Expected a Hyprland client list")
+    for client in clients:
+        if not isinstance(client, dict) or type(client.get("pid")) is not int or client["pid"] != pid:
+            continue
+        size = client.get("size")
+        if (client.get("mapped") is True and client.get("hidden") is False
+                and isinstance(size, list) and len(size) == 2
+                and all(type(n) is int and n > 0 for n in size)):
+            return f"PID {pid}, {size[0]}x{size[1]}"
+    raise RuntimeError(f"No visible Hyprland window with valid dimensions for PID {pid}")
+
+
+def check_mpris(pid: int) -> str:
+    service = "org.mpris.MediaPlayer2.omarchy_rocks"
+    bus = ("busctl", "--user", "call", "org.freedesktop.DBus", "/org/freedesktop/DBus",
+           "org.freedesktop.DBus")
+    # A restart can replace the primary name between calls. Address the unique
+    # connection for both the process check and the MPRIS property read.
+    resolved = desktop_output(*bus, "GetNameOwner", "s", service)
+    if not resolved.startswith('s ":'):
+        raise RuntimeError("Missing unique MPRIS2 bus name")
+    connection = json.loads(resolved[2:])
+    owner = desktop_output(*bus, "GetConnectionUnixProcessID", "s", connection)
+    if owner != f"u {pid}":
+        raise RuntimeError("MPRIS2 owner does not match the desktop PID")
+    identity = desktop_output(
+        "busctl", "--user", "get-property", connection,
+        "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity",
+    )
+    if identity != 's "Omarchy Rocks"':
+        raise RuntimeError("Unexpected MPRIS2 desktop identity")
+    if desktop_output(*bus, "GetNameOwner", "s", service) != resolved:
+        raise RuntimeError("MPRIS2 owner changed during verification")
+    return f"Omarchy Rocks, PID {pid}"
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(allow_abbrev=False, description="Complete E2E OAEI QA harness for Omarchy Rocks")
     parser.add_argument(
@@ -536,58 +615,26 @@ def main() -> int:
     print("\n[Surface 1] Process, XDG 0600 Secrets, Desktop, Journald & MPRIS2")
 
     def s1_process_and_perms() -> str:
+        if pid <= 0:
+            raise RuntimeError("Expected a positive desktop PID")
         os.kill(pid, 0)
         for p in (
             xdg_path("XDG_STATE_HOME", ".local/state") / "omarchy-rocks" / "runtime.json",
             xdg_path("XDG_DATA_HOME", ".local/share") / "omarchy-rocks" / "agent-os-token",
             xdg_path("XDG_CONFIG_HOME", ".config") / "omarchy-rocks" / "agent-os-consent.json",
         ):
-            if p.exists():
-                mode = stat.S_IMODE(p.stat().st_mode)
-                if mode & 0o077:
-                    raise RuntimeError(f"{p} has insecure permissions {oct(mode)} (expected 0600)")
+            info = p.lstat()
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                    or stat.S_IMODE(info.st_mode) != 0o600):
+                raise RuntimeError(f"Expected an owned 0600 regular file for {p.name}")
         return f"PID {pid} alive, all secrets 0600"
 
     qa.check("Live process & 0600 secret permissions", s1_process_and_perms)
-
-    def s1_journald_clean() -> str:
-        res = subprocess.run(
-            ["journalctl", "--user", "-u", "omarchy-rocks-desktop.service", f"_PID={pid}", "--no-pager", "-o", "cat"],
-            capture_output=True, text=True, timeout=5,
-        )
-        bad = [
-            ln for ln in res.stdout.splitlines()
-            if any(tok in ln for tok in ("qrc:/", "QML ", "TypeError:", "ReferenceError:", "is not declared"))
-        ]
-        if bad:
-            raise RuntimeError(f"{len(bad)} QML warning(s): {bad[0][:160]}")
-        return "0 QML warnings/errors for live PID"
-
-    qa.check("Journald live runtime log clean", s1_journald_clean)
-
-    def s1_hyprland_and_mpris() -> str:
-        details: list[str] = []
-        if shutil.which("hyprctl"):
-            res = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5)
-            if res.returncode == 0 and res.stdout.strip().startswith("["):
-                clients = json.loads(res.stdout)
-                matched = [c for c in clients if c.get("pid") == pid or c.get("class") in ("omarchy-rocks", "aimvc")]
-                if not matched:
-                    raise RuntimeError("omarchy-rocks window not found in hyprctl clients")
-                sz = matched[0].get("size", [0, 0])
-                details.append(f"Hyprland {sz[0]}x{sz[1]}")
-        if shutil.which("busctl"):
-            res = subprocess.run(
-                ["busctl", "--user", "get-property", "org.mpris.MediaPlayer2.omarchy_rocks",
-                 "/org/mpris/MediaPlayer2", "org.mpris.MediaPlayer2", "Identity"],
-                capture_output=True, text=True, timeout=5,
-            )
-            if res.returncode != 0:
-                raise RuntimeError(f"MPRIS2 unreachable: {res.stderr.strip()}")
-            details.append(f"MPRIS2 {res.stdout.strip()}")
-        return ", ".join(details) if details else "desktop checks n/a"
-
-    qa.check("Hyprland window & MPRIS2 D-Bus", s1_hyprland_and_mpris)
+    qa.check("Journald live runtime log clean", lambda: check_journal(pid))
+    qa.check("Hyprland window", lambda: check_hyprland(pid))
+    qa.check("MPRIS2 D-Bus", lambda: check_mpris(pid))
+    if qa.failed:
+        return 1
 
     # ── Surface 2: Loopback HTTP MCP Security & JSON Schema Audit ────────────
     print("\n[Surface 2] Loopback HTTP MCP Security Gates & Schema Audit")
