@@ -431,7 +431,10 @@ std::optional<NoteMatch> checkNote(const QString &originalPath, const QByteArray
         return std::nullopt;
     QJsonObject returned;
     const auto response = readDraft(reply, returned);
-    if (!response || response->sourceApp != "open-creator-studio" || response->sourceAgent != "co-drive"
+    // Studio answers existing co-drive selections as Vela. This check only
+    // matches local drafts. It grants no identity, trust or delivery status.
+    if (!response || response->sourceApp != "open-creator-studio"
+        || (response->sourceAgent != "vela" && response->sourceAgent != "co-drive")
         || response->targetApp != "omarchy-rocks" || response->targetAgent != "bezz")
         return std::nullopt;
     const auto &markers = response->playlist.items.first().screeningMarkers;
