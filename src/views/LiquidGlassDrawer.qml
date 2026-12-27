@@ -375,6 +375,7 @@ Item {
                     }
 
                     IconButton {
+                        objectName: "channelDrawerPin"
                         iconName: "pin"
                         iconSize: 13
                         buttonSize: 26
@@ -385,6 +386,7 @@ Item {
                     }
 
                     IconButton {
+                        objectName: "channelDrawerClose"
                         iconName: "close"
                         iconSize: 13
                         buttonSize: 26
@@ -1364,6 +1366,10 @@ Item {
             // TAB 2: CHANNELS (OCME Network | My Playlists | Community Hub)
             // =============================================================
             ColumnLayout {
+                id: channelPane
+                // Count badges move to tooltips in narrow docks. Keep both strips on one line
+                // so the tabs never steal a second row from the Vault viewport.
+                readonly property bool compact: drawerCard.width < 320
                 visible: root.activeTab === "channels"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -1375,21 +1381,28 @@ Item {
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
                     Layout.topMargin: 10
-                    spacing: 6
+                    spacing: channelPane.compact ? 3 : 6
 
                     Repeater {
                         model: [
-                            { id: "ocme",      label: qsTr("OCME (%1)").arg(backend.ocmeChannels.length) },
-                            { id: "vault",     label: qsTr("Vault (%1)").arg(vault.notUploadedCount) },
+                            { id: "ocme",      shortLabel: qsTr("OCME"), label: qsTr("OCME (%1)").arg(backend.ocmeChannels.length) },
+                            { id: "vault",     shortLabel: qsTr("Vault"), label: qsTr("Vault (%1)").arg(vault.notUploadedCount) },
                             { id: "playlists", label: qsTr("Playlists") },
                             { id: "community", label: qsTr("Hub") }
                         ]
 
                         Rectangle {
                             required property var modelData
+                            objectName: "channelTab-" + modelData.id
                             readonly property bool sel: root.channelsSubTab === modelData.id
                             implicitHeight: 26
-                            implicitWidth: cSubLbl.implicitWidth + 16
+                            Layout.fillWidth: true
+                            Layout.minimumWidth: 24
+                            implicitWidth: cSubLbl.implicitWidth + (channelPane.compact ? 6 : 16)
+                            Accessible.name: modelData.label
+                            ToolTip.visible: tabMouse.containsMouse && (channelPane.compact || cSubLbl.truncated)
+                            ToolTip.text: modelData.label
+                            ToolTip.delay: 400
                             radius: 8
                             color: sel ? theme.accentSoft : Qt.rgba(1, 1, 1, 0.04)
                             border.width: 1
@@ -1398,8 +1411,11 @@ Item {
                             Text {
                                 id: cSubLbl
                                 anchors.centerIn: parent
+                                width: Math.max(0, parent.width - 4)
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                text: modelData.label
+                                text: channelPane.compact && modelData.shortLabel ? modelData.shortLabel : modelData.label
                                 font.family: Tokens.sansFamily
                                 font.pixelSize: 11
                                 font.weight: sel ? Font.DemiBold : Font.Medium
@@ -1407,6 +1423,8 @@ Item {
                             }
 
                             MouseArea {
+                                id: tabMouse
+                                hoverEnabled: true
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: {
@@ -1418,9 +1436,8 @@ Item {
                         }
                     }
 
-                    Item { Layout.fillWidth: true }
-
                     IconButton {
+                        objectName: "channelDirectoryRefresh"
                         visible: root.channelsSubTab === "ocme"
                         iconName: "refresh"
                         iconSize: 13
@@ -1457,6 +1474,7 @@ Item {
 
                 // 2a. OCME Network Channels List
                 ListView {
+                    objectName: "channelDirectoryList"
                     visible: root.channelsSubTab === "ocme"
                     Layout.fillWidth: true
                     Layout.fillHeight: true
@@ -1613,20 +1631,26 @@ Item {
                     // Filter chips: All | Pending OCME | On OCME
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: 5
+                        spacing: channelPane.compact ? 3 : 5
 
                         Repeater {
                             model: [
-                                { id: "all",          label: qsTr("All (%1)").arg(vault.totalCount) },
-                                { id: "not_uploaded", label: qsTr("Pending (%1)").arg(vault.notUploadedCount) },
-                                { id: "uploaded",     label: qsTr("On OCME (%1)").arg(vault.uploadedCount) }
+                                { id: "all",          shortLabel: qsTr("All"), label: qsTr("All (%1)").arg(vault.totalCount) },
+                                { id: "not_uploaded", shortLabel: qsTr("Pending"), label: qsTr("Pending (%1)").arg(vault.notUploadedCount) },
+                                { id: "uploaded",     shortLabel: qsTr("On OCME"), label: qsTr("On OCME (%1)").arg(vault.uploadedCount) }
                             ]
 
                             Rectangle {
                                 required property var modelData
                                 readonly property bool sel: vault.filterMode === modelData.id
                                 implicitHeight: 24
-                                implicitWidth: vfLbl.implicitWidth + 14
+                                Layout.fillWidth: channelPane.compact
+                                Layout.minimumWidth: 24
+                                implicitWidth: vfLbl.implicitWidth + (channelPane.compact ? 6 : 14)
+                                Accessible.name: modelData.label
+                                ToolTip.visible: filterMouse.containsMouse && (channelPane.compact || vfLbl.truncated)
+                                ToolTip.text: modelData.label
+                                ToolTip.delay: 400
                                 radius: 7
                                 color: sel
                                        ? (modelData.id === "uploaded" ? Qt.rgba(0.06, 0.72, 0.51, 0.24)
@@ -1641,8 +1665,11 @@ Item {
                                 Text {
                                     id: vfLbl
                                     anchors.centerIn: parent
+                                    width: Math.max(0, parent.width - 4)
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
                                     textFormat: Text.PlainText
-                                    text: modelData.label
+                                    text: channelPane.compact ? modelData.shortLabel : modelData.label
                                     font.family: Tokens.monoFamily
                                     font.pixelSize: 10
                                     font.weight: sel ? Font.Bold : Font.Medium
@@ -1650,6 +1677,8 @@ Item {
                                 }
 
                                 MouseArea {
+                                    id: filterMouse
+                                    hoverEnabled: true
                                     anchors.fill: parent
                                     cursorShape: Qt.PointingHandCursor
                                     onClicked: vault.filterMode = modelData.id
@@ -1657,12 +1686,20 @@ Item {
                             }
                         }
 
-                        Item { Layout.fillWidth: true }
+                        Item { visible: !channelPane.compact; Layout.fillWidth: true }
 
                         Rectangle {
+                            objectName: "channelLinkedToggle"
                             visible: root.linkedPlaylistsRef !== null
                             implicitHeight: 24
-                            implicitWidth: lpToggleLbl.implicitWidth + 14
+                            readonly property string fullLabel: qsTr("Linked (%1)").arg(root.linkedPlaylistsRef ? root.linkedPlaylistsRef.count : 0)
+                            Layout.fillWidth: channelPane.compact
+                            Layout.minimumWidth: 24
+                            implicitWidth: lpToggleLbl.implicitWidth + (channelPane.compact ? 6 : 14)
+                            Accessible.name: fullLabel
+                            ToolTip.visible: linkedMouse.containsMouse && (channelPane.compact || lpToggleLbl.truncated)
+                            ToolTip.text: fullLabel
+                            ToolTip.delay: 400
                             radius: 7
                             color: root.showLinkedPlaylists ? Qt.rgba(0.22, 0.91, 1.0, 0.20) : Qt.rgba(1, 1, 1, 0.04)
                             border.width: 1
@@ -1671,8 +1708,11 @@ Item {
                             Text {
                                 id: lpToggleLbl
                                 anchors.centerIn: parent
+                                width: Math.max(0, parent.width - 4)
+                                horizontalAlignment: Text.AlignHCenter
+                                elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                text: qsTr("Linked (%1)").arg(root.linkedPlaylistsRef ? root.linkedPlaylistsRef.count : 0)
+                                text: channelPane.compact ? qsTr("Linked") : parent.fullLabel
                                 font.family: Tokens.monoFamily
                                 font.pixelSize: 10
                                 font.weight: root.showLinkedPlaylists ? Font.Bold : Font.Medium
@@ -1680,6 +1720,8 @@ Item {
                             }
 
                             MouseArea {
+                                id: linkedMouse
+                                hoverEnabled: true
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
                                 onClicked: root.showLinkedPlaylists = !root.showLinkedPlaylists
@@ -1827,21 +1869,27 @@ Item {
                     }
 
                     ListView {
+                        objectName: "channelVaultList"
                         visible: !root.showLinkedPlaylists
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 7
+                        snapMode: height >= 44 && height < 96 ? ListView.SnapToItem : ListView.NoSnap
                         clip: true
                         model: vault.videos
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
 
                         delegate: Rectangle {
                             required property var modelData
+                            id: vaultRow
+                            objectName: "vaultVideoRow"
+                            readonly property bool shortRow: ListView.view.height < 96
+                            readonly property bool narrow: width < 296
                             readonly property bool isPlayingThis: vault.activeVaultPath === modelData.vaultPath
                             readonly property bool isUploaded: !!modelData.isUploaded
                             readonly property bool isSelectedForShare: vault.selectedPaths.indexOf(modelData.vaultPath) >= 0
                             width: ListView.view.width
-                            implicitHeight: 96
+                            implicitHeight: shortRow ? 44 : 96
                             radius: 11
                             color: isPlayingThis
                                    ? theme.accentSoft
@@ -1861,8 +1909,8 @@ Item {
 
                             ColumnLayout {
                                 anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 6
+                                anchors.margins: vaultRow.shortRow ? 3 : 8
+                                spacing: vaultRow.shortRow ? 1 : 6
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -1870,6 +1918,7 @@ Item {
 
                                     // 16:9 poster thumbnail + duration pill
                                     Rectangle {
+                                        visible: !vaultRow.shortRow
                                         implicitWidth: 84
                                         implicitHeight: 48
                                         radius: 7
@@ -1913,15 +1962,28 @@ Item {
                                             textFormat: Text.PlainText
                                             text: modelData.title || ""
                                             font.family: Tokens.sansFamily
-                                            font.pixelSize: 12
+                                            font.pixelSize: vaultRow.shortRow ? 11 : 12
+                                            ToolTip {
+                                                visible: vaultRow.shortRow && vMouse.containsMouse && vaultDetails.text.length > 0
+                                                width: vaultRow.width
+                                                delay: 500
+                                                contentItem: Text {
+                                                    textFormat: Text.PlainText
+                                                    text: vaultDetails.text
+                                                    color: theme.foreground
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
                                             font.weight: Font.DemiBold
                                             color: theme.foreground
                                             elide: Text.ElideRight
                                         }
 
                                         Text {
+                                            id: vaultDetails
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
+                                            visible: !vaultRow.shortRow
                                             text: (modelData.project || "") + (modelData.resolutionLabel ? (" · " + modelData.resolutionLabel) : "") + (modelData.sizeLabel ? (" · " + modelData.sizeLabel) : "")
                                             font.family: Tokens.monoFamily
                                             font.pixelSize: 10
@@ -1934,9 +1996,11 @@ Item {
                                 // Bottom status & 1-click actions row
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    spacing: vaultRow.narrow ? 3 : 6
 
                                     Rectangle {
+                                        Layout.fillWidth: vaultRow.narrow
+                                        Layout.minimumWidth: 24
                                         implicitHeight: 20
                                         implicitWidth: stLbl.implicitWidth + 10
                                         radius: 5
@@ -1947,6 +2011,9 @@ Item {
                                         Text {
                                             id: stLbl
                                             anchors.centerIn: parent
+                                            width: Math.max(0, parent.width - 4)
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: isUploaded ? qsTr("ON OCME ✓") : qsTr("NOT ON OCME")
                                             font.family: Tokens.monoFamily
@@ -1956,11 +2023,11 @@ Item {
                                         }
                                     }
 
-                                    Item { Layout.fillWidth: true }
+                                    Item { visible: !vaultRow.narrow; Layout.fillWidth: true }
 
                                     Rectangle {
                                         implicitHeight: 22
-                                        implicitWidth: playBtnLbl.implicitWidth + 14
+                                        implicitWidth: playBtnLbl.implicitWidth + (vaultRow.narrow ? 8 : 14)
                                         radius: 6
                                         color: theme.accentSoft
                                         border.width: 1
@@ -1987,7 +2054,7 @@ Item {
                                     Rectangle {
                                         visible: !isUploaded
                                         implicitHeight: 22
-                                        implicitWidth: upBtnLbl.implicitWidth + 14
+                                        implicitWidth: upBtnLbl.implicitWidth + (vaultRow.narrow ? 8 : 14)
                                         radius: 6
                                         color: Qt.rgba(0.22, 0.91, 1.0, 0.14)
                                         border.width: 1
@@ -2013,7 +2080,7 @@ Item {
 
                                     Rectangle {
                                         implicitHeight: 22
-                                        implicitWidth: selLbl.implicitWidth + 10
+                                        implicitWidth: Math.max(22, selLbl.implicitWidth + 10)
                                         radius: 6
                                         color: isSelectedForShare ? Qt.rgba(0.55, 0.36, 0.96, 0.28) : Qt.rgba(1, 1, 1, 0.06)
                                         border.width: 1
@@ -2039,7 +2106,8 @@ Item {
 
                                     Rectangle {
                                         implicitHeight: 22
-                                        implicitWidth: togLbl.implicitWidth + 10
+                                        objectName: "vaultOcmeToggle"
+                                        implicitWidth: Math.max(22, togLbl.implicitWidth + 10)
                                         radius: 6
                                         color: Qt.rgba(1, 1, 1, 0.06)
                                         border.width: 1
