@@ -9590,6 +9590,9 @@ private slots:
             int resolveCount = 0;
             int statusCount = 0;
             bool dropReply = false;
+            qint64 presentation = 1;
+            bool v2 = false;
+            QString activeContext = QStringLiteral("personal");
             QString pendingApprovalId = QStringLiteral("apr_mesh_test_1");
             QString pendingChallengeId = QStringLiteral("sb_mesh_test_1");
             QString pendingNonce = QStringLiteral("nonce_secret_abc");
@@ -9607,6 +9610,11 @@ private slots:
                 srv->setRequestHandler([&](const QString &method, const QJsonValue &params, const QJsonValue &id, const PeerProvenance &) {
                     std::lock_guard<std::mutex> lk(mockMu);
                     const QJsonObject p = params.toObject();
+                    if (method == QLatin1String("health.v2")) {
+                        return makeJsonRpcResult(id, QJsonObject{
+                            {"service", "omarchy-meshd"}, {"status", "healthy"}, {"active_context_id", activeContext},
+                            {"capabilities", QJsonObject{{"approval_movable_v2", v2}}}});
+                    }
                     if (method == QLatin1String("privacy.status")) {
                         return makeJsonRpcResult(id, QJsonObject{
                             {QStringLiteral("effective_tier"), mockTier},
@@ -9641,6 +9649,7 @@ private slots:
                         if (servePendingApproval && resolved.isEmpty()) {
                             arr.append(QJsonObject{
                                 {QStringLiteral("approval_id"), pendingApprovalId},
+                                {QStringLiteral("generation"), presentation},
                                 {QStringLiteral("routed_door_id"), registeredDoorId},
                                 {QStringLiteral("status"), QStringLiteral("pending")},
                                 {QStringLiteral("challenge_id"), pendingChallengeId},
@@ -9665,6 +9674,9 @@ private slots:
                         ++resolveCount;
                         if (p.value("approval_id").toString() != pendingApprovalId
                             || p.value("nonce").toString() != pendingNonce
+                            || p.value("context_id") != "personal"
+                            || p.value("generation").toInteger() != presentation
+                            || p.value("proposal_digest").toString() != QString(64, QLatin1Char('a'))
                             || p.value("door_id").toString() != registeredDoorId || !resolved.isEmpty())
                             return makeJsonRpcError(id, kJsonRpcInvalidParams, QStringLiteral("bad_resolve"));
                         const auto decision = p.value("decision").toString();
@@ -9685,7 +9697,11 @@ private slots:
                         ++statusCount;
                         if (p.value("approval_id").toString() != pendingApprovalId)
                             return makeJsonRpcError(id, kJsonRpcInvalidParams, QStringLiteral("bad_status"));
-                        return makeJsonRpcResult(id, resolved);
+                        auto status = resolved;
+                        status["generation"] = presentation;
+                        status["routed_door_id"] = registeredDoorId;
+                        status["proposal_digest"] = QString(64, QLatin1Char('a'));
+                        return makeJsonRpcResult(id, status);
                     }
                     return makeJsonRpcError(id, kJsonRpcMethodNotFound, method);
                 });
@@ -9742,8 +9758,21 @@ private slots:
                 bezz.refreshTrustState();
                 QCOMPARE(bezz.privacyEffectiveTier(), QStringLiteral("standard"));
 
-                // Register Active Door when trusted UI becomes active
+                // Reject another context and a broker that does not carry generations.
                 bezz.setTrustedUiWindow(nullptr, true);
+                QVERIFY(bezz.activeDoorId().isEmpty());
+                {
+                    std::lock_guard<std::mutex> lk(mockMu);
+                    v2 = true;
+                    activeContext = QStringLiteral("work");
+                }
+                bezz.refreshTrustState();
+                QVERIFY(bezz.activeDoorId().isEmpty());
+                {
+                    std::lock_guard<std::mutex> lk(mockMu);
+                    activeContext = QStringLiteral("personal");
+                }
+                bezz.refreshTrustState();
                 QVERIFY(!bezz.activeDoorId().isEmpty());
                 QCOMPARE(bezz.activeDoorId(), registeredDoorId);
 
@@ -9788,7 +9817,19 @@ private slots:
                     }
                     bezz.pollMeshApprovals();
                     QTRY_VERIFY(bezz.hasPendingExceptionGate());
+                    if (expected == "approved") {
+                        {
+                            std::lock_guard<std::mutex> lk(mockMu);
+                            presentation = 3;
+                        }
+                        bezz.pollMeshApprovals();
+                        QTRY_VERIFY(!bezz.hasPendingExceptionGate());
+                        QVERIFY(!bezz.approveExceptionGate(pendingChallengeId, pendingNonce));
+                        bezz.pollMeshApprovals();
+                        QTRY_VERIFY(bezz.hasPendingExceptionGate());
+                    }
                     const auto pg = bezz.pendingExceptionGate();
+                    QCOMPARE(pg.value("presentationGeneration").toLongLong(), presentation);
                     QCOMPARE(pg.value("gateTier").toString(), QStringLiteral("session_batch_grant"));
                     QCOMPARE(pg.value("originApp").toString(), QStringLiteral("squircle"));
                     QCOMPARE(pg.value("targetApp").toString(), QStringLiteral("omarchy-rocks"));
