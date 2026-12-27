@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(omarchy-rocks VERSION 2.4.0 LANGUAGES CXX)
+project(omarchy-rocks VERSION 2.4.1 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -26,7 +26,7 @@ endif()
 
 # Resolve OmarchyKit cleanly:
 #   1. Explicit OMARCHYKIT_SOURCE_DIR (if provided)
-#   2. Installed CMake package via find_package(OmarchyKit 0.4 CONFIG QUIET COMPONENTS ...)
+#   2. Installed CMake package via find_package(OmarchyKit 0.5 CONFIG QUIET COMPONENTS ...)
 #   3. Sibling ../omarchy-kit (or monorepo ../../omarchy-kit) checkout
 set(_omarchykit_src_dir "")
 if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
@@ -38,7 +38,7 @@ if(DEFINED OMARCHYKIT_SOURCE_DIR AND NOT "${OMARCHYKIT_SOURCE_DIR}" STREQUAL "")
 endif()
 
 if(NOT _omarchykit_src_dir)
-  find_package(OmarchyKit 0.4 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlaylistReviewTrust PlatformGui UI)
+  find_package(OmarchyKit 0.5 CONFIG QUIET COMPONENTS Core Dbus Crypto AgentMesh PlaylistReviewTrust PlatformGui UI)
   if(NOT OmarchyKit_FOUND)
     if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit/CMakeLists.txt")
       get_filename_component(_omarchykit_src_dir "${CMAKE_CURRENT_SOURCE_DIR}/../omarchy-kit" ABSOLUTE)
@@ -58,8 +58,12 @@ if(_omarchykit_src_dir)
     set(OMARCHYKIT_SANITIZERS OFF CACHE BOOL "" FORCE)
   endif()
   add_subdirectory("${_omarchykit_src_dir}" "${CMAKE_CURRENT_BINARY_DIR}/omarchy-kit-build" EXCLUDE_FROM_ALL)
+  get_directory_property(_omarchykit_version DIRECTORY "${_omarchykit_src_dir}" DEFINITION PROJECT_VERSION)
+  if(_omarchykit_version VERSION_LESS 0.5)
+    message(FATAL_ERROR "Bezz requires OmarchyKit 0.5 or newer for ACP v1 prompt interruption handling")
+  endif()
 elseif(NOT OmarchyKit_FOUND)
-  find_package(OmarchyKit 0.4 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlaylistReviewTrust PlatformGui UI)
+  find_package(OmarchyKit 0.5 REQUIRED CONFIG COMPONENTS Core Dbus Crypto AgentMesh PlaylistReviewTrust PlatformGui UI)
 endif()
 
 set(OMARCHY_WARN_FLAGS -Wall -Wextra -Wnon-virtual-dtor)
@@ -233,7 +237,7 @@ if(OMARCHY_ROCKS_TEST_PLAYLIST_TOOL)
 endif()
 
 include(GNUInstallDirs)
-# Offline Bezz playlist review (Linux, Kit 0.4 playlist v1 codec & trust verifier).
+# Offline Bezz playlist review (Linux, Kit 0.5 playlist v1 codec & trust verifier).
 option(OMARCHY_ROCKS_BUILD_REVIEW "Build offline Bezz playlist review (Linux, Kit playlist v1)" ON)
 if(OMARCHY_ROCKS_BUILD_REVIEW)
   if(_omarchykit_src_dir AND NOT EXISTS "${_omarchykit_src_dir}/include/omarchy_kit/crypto/playlist_handoff_wire.hpp")

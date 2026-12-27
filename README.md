@@ -1,10 +1,10 @@
 # Omarchy Rocks (`omarchy-rocks`)
 
-> **v2.4.0** · Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), zero-overlap split-pane UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
+> Native **C++20 / Qt 6 Quick** Wayland cinema, live OCME broadcast network player, single-owner Agent OS daemon (`--daemon`, `acp`, `--mcp-bridge`), zero-overlap split-pane UX, and **Bezz** AI curator for **Omarchy Linux** and modern Linux desktops (`Nexartis/omarchy-rocks`, showcase at [nexartis.github.io/omarchy-rocks](https://nexartis.github.io/omarchy-rocks/)). Installs `omarchy-rocks` with zero-breakage `aimvc` / `aimvc-omarchy` compatibility symlinks and `omarchy-rocks://`, `omarchyrocks://`, `aimvc://`, and `omarchytv://` URI scheme support.
 
 ![AIMVC Lunar](docs/screenshot.png)
 
-An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai`, `prod.ocmeregistry.com`, and CH 10 `eacctv.com`) with **Bezz**, an Omarchy Agent OS AI curator powered by [**OmarchyKit v0.3.2**](https://github.com/Nexartis/omarchy-kit) ([docs](https://nexartis.github.io/omarchy-kit/) · `Core`, `Dbus`, `Crypto`, `AgentMesh`, `PlatformGui`, `UI`) for building, organizing, and sharing playlists from open internet video sources and an encrypted local Video Vault.
+An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD archive player built for **Omarchy Linux** and Linux desktops — pairing live **OCME** broadcast network playback (`musicvideochannel.ai`, `prod.ocmeregistry.com`, and CH 10 `eacctv.com`) with **Bezz**, an Omarchy Agent OS AI curator powered by [**OmarchyKit**](https://github.com/Nexartis/omarchy-kit) ([docs](https://nexartis.github.io/omarchy-kit/) · `Core`, `Dbus`, `Crypto`, `AgentMesh`, `PlatformGui`, `UI`) for building, organizing, and sharing playlists from open internet video sources and an encrypted local Video Vault.
 
 ## Highlights
 
@@ -12,9 +12,9 @@ An open-source native **C++20 / Qt 6 Quick** Wayland broadcast & personal VoD ar
 - **Top-Right 10-Channel OCME Quick Switcher (`Click` or `950ms` Hover-Dwell):** Click or hover-dwell for `950ms` on the top-right channel pill to view all 10 OCME channels (CH 01–10 including CH 10 Cybernetic Lab at `eacctv.com`, tuned via `1–9` / `Alt+0`) with live status and per-channel accent tinting — docked in the right panel slot with zero video overlap in Full App Mode, or popping seamlessly below the trigger in Minimal/Fullscreen Mode.
 - **Single-Owner Headless Daemon & Omarchy Agent OS Integration:**
   - `omarchy-rocks --daemon` runs a pure QtCore/QtNetwork headless daemon (zero Wayland required) with systemd user socket activation (`omarchy-rocks.service` + `omarchy-rocks-{acp,mcp,control}.socket`), `0700` runtime dir, `0600` `AF_UNIX` sockets (`acp.sock`, `mcp.sock`, `control.sock`), single-owner `daemon.lock`, and **SQLCipher** (`libsqlcipher`) encrypted persistence.
-  - **Bidirectional ACP v2 (`acp.v2`):** `omarchy-rocks acp` connects to `acp.sock` (or falls back in-process), publishing signed `agents.d/bezz.json` and RFC 8785 Ed25519 + ML-DSA-65 signed A2A agent cards.
+  - **Agent connections.** `omarchy-rocks acp` connects to `acp.sock` or runs in-process when the socket is absent. Clients using the preview protocol must switch to standard ACP and send `protocolVersion: 1` during initialization. The static discovery file `agents.d/bezz.json` lists Bezz’s capabilities. The daemon signs the separate A2A agent card returned by `agents.card`. Bezz clears interrupted or cancelled ACP turns without retrying them in the local curator.
   - **Dual-Spec MCP (`2025-11-25` + `2026-07-28`):** `omarchy-rocks --mcp-bridge` exposes **38 strict `bezz_*` JSON Schema tools** over owner-verified `AF_UNIX` `mcp.sock` with attenuated `rg_` RuntimeGrants, `herdr` pane scoping, per-session `TaintLatch` escalation (`sensitiveReadHint`), ActionGate exception approvals, and inline elicitations (loopback TCP is disabled by default unless `OMARCHY_ROCKS_ENABLE_LOOPBACK_TCP=1`).
-  - **Agents & Trust UI (`Shift+J`):** Inspect local daemon sockets, toggle the `$OMARCHY_MESH_SOCK` **Privacy Shield** (instantly redacting MPRIS2 metadata to `Private Session`), verify the signed A2A/ACP manifest, and mint/revoke `rg_` runtime grants directly inside Liquid Glass sheets.
+  - **Agents & Trust UI (`Shift+J`):** Inspect local daemon sockets, toggle the `$OMARCHY_MESH_SOCK` **Privacy Shield** (instantly redacting MPRIS2 metadata to `Private Session`), view the discovery manifest and signed A2A agent card, and mint/revoke `rg_` runtime grants directly inside Liquid Glass sheets.
 - **Declarative Skin Engine (`AIMVC Lunar` + `Solunaria` + User Drop-Ins):**
   - **AIMVC Lunar** *(default)*: Cyber-lunar astronaut watching a real-time waving **AI Music Video** flag over a living Mandelbrot micro-detail night sky, electric cyan/indigo obsidian palette, and bespoke Teenage Engineering broadcast iconography (47 original geometric SVGs).
   - **Solunaria · Anunnaki Archive**: Observatory terrace featuring the eight-pointed Star of Inanna (Dingir), Sharru ziggurats, Gaia-BH21 black hole, hammered-gold/lapis/Eridu-teal palette, 7 sacred-geometry icon overrides, and 3 matching Solunaria Bezz bumpers.
@@ -99,7 +99,7 @@ sudo pacman -S --needed base-devel cmake openssl sqlcipher zlib \
   qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
   qt6-svg qt6-wayland yt-dlp
 
-# Build (automatically resolves installed OmarchyKit v0.3.2 or sibling ../omarchy-kit)
+# Build (automatically resolves installed OmarchyKit 0.5 or sibling ../omarchy-kit)
 # & run unit, QML, i18n, daemon, ACP/MCP, security, vault, proxy, upload, layout, and skin QtTest checks
 ./bin/test -V
 
@@ -130,7 +130,7 @@ Contributions, new open-stream connectors, visual skins, and bug fixes are welco
 ```bash
 omarchy-rocks --channel mvc-live  # Tune directly into the 24/7 broadcast
 omarchy-rocks --daemon            # Run single-owner headless daemon (acp.sock / mcp.sock / control.sock)
-omarchy-rocks acp                 # Run bidirectional ACP v2 stdio <-> acp.sock bridge
+omarchy-rocks acp                 # Run bidirectional ACP v1 stdio <-> acp.sock bridge
 omarchy-rocks --mcp-bridge        # Run dual-spec MCP (2025-11-25 + 2026-07-28) stdio <-> mcp.sock bridge
 omarchy-rocks --version           # Print version (headless-safe)
 

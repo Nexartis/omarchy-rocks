@@ -8,12 +8,12 @@
 		<title>Omarchy Rocks Video Player (omarchy-rocks) — Native Wayland Video Player, OCME Broadcast &amp; Agent OS Daemon</title>
 		<meta
 			name="description"
-			content="Omarchy Rocks Video Player (Nexartis/omarchy-rocks): MIT C++20 / Qt 6 Quick native Wayland video player, 10-channel OCME broadcast player, and single-owner Agent OS daemon built on OmarchyKit v0.3.2. v2.4.0 live now with 5-DB SQLCipher encryption, RAM-only VaultStreamProxy, signed one-way linked playlists, --daemon, bidirectional ACP v2, dual-spec MCP (38 bezz_* tools), and Local-Only Privacy Shield."
+			content="Watch live OCME channels, play videos from your local archive and build playlists with Bezz in Omarchy Rocks, a native Wayland player for Linux."
 		/>
 		<meta property="og:title" content="Omarchy Rocks Video Player — Native Wayland Video Player, OCME Broadcast & Agent OS Daemon" />
 		<meta
 			property="og:description"
-			content="Omarchy Rocks Video Player: native C++20 / Qt 6 Quick video player & single-owner daemon for Omarchy Linux built on OmarchyKit v0.3.2. v2.4.0 live now with 5-DB SQLCipher, RAM-only VaultStreamProxy, signed linked playlists, 10-channel OCME quick switcher, 38 bezz_* MCP tools, ACP v2, and Privacy Shield."
+			content="Watch live OCME channels, play videos from your local archive and build playlists with Bezz in Omarchy Rocks, a native Wayland player for Linux."
 		/>
 		<meta property="og:type" content="website" />
 		<meta property="og:url" content="https://nexartis.github.io/omarchy-rocks/" />
@@ -36,7 +36,7 @@
 
 				<nav class="nav__links" aria-label="Primary">
 					<a href="#skins">Skins &amp; Preview</a>
-					<a href="#roadmap">v2.4.0 &amp; OmarchyKit</a>
+					<a href="#roadmap">Features</a>
 					<a href="#install">Install</a>
 					<a href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit ↗</a>
 					<a href="https://omarchyrocks.com" target="_blank" rel="noopener noreferrer">omarchyrocks.com ↗</a>
@@ -58,7 +58,7 @@
 				<div class="container hero__grid">
 					<div>
 						<div class="meta-row">
-							<span class="badge badge--emerald">v2.4.0 Live Now</span>
+							<span class="badge badge--emerald">Open source</span>
 							<span class="badge badge--indigo">OmarchyKit · Agent OS Daemon · Liquid Glass UX</span>
 						</div>
 						<h1 class="hero__title">Omarchy Rocks Video Player: native Wayland player &amp; Agent OS daemon.</h1>
@@ -69,7 +69,7 @@
 							Repository: <code>Nexartis/omarchy-rocks</code> · Powered by <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> (MIT).
 						</p>
 						<div class="hero__ctas">
-							<a class="btn btn--primary" href="#install">Install v2.4.0 on Linux</a>
+							<a class="btn btn--primary" href="#install">Install on Linux</a>
 							<a
 								class="btn btn--secondary"
 								href="https://nexartis.github.io/omarchy-kit/"
@@ -131,7 +131,7 @@
 							Solunaria · Anunnaki Archive
 						</button>
 						<button type="button" class="tab" role="tab" aria-selected="false" data-skin="console">
-							v2.4.0 Architecture Overview
+							Architecture Overview
 						</button>
 					</div>
 
@@ -155,22 +155,22 @@
 				<div class="container">
 					<div class="section__head">
 						<div>
-							<h2 class="section__title">What shipped in v2.4.0 &amp; OmarchyKit foundations</h2>
+							<h2 class="section__title">Playback, privacy and Bezz</h2>
 							<p class="section__lead">
-								Omarchy Rocks v2.4.0 pairs uniform 5-DB SQLCipher encryption, RAM-only <code>VaultStreamProxy</code>, signed one-way linked playlists, zero-overlap split-pane UI, and a 10-channel OCME quick switcher with the <a class="text-link" href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit v0.3.2</a> C++20 single-owner Agent OS daemon, bidirectional ACP v2, dual-spec MCP, and Local-Only Privacy Shield.
+								Browse ten OCME channels and your local archive side by side. The <a class="text-link" href="https://nexartis.github.io/omarchy-kit/" target="_blank" rel="noopener noreferrer">OmarchyKit</a> daemon handles connections to Bezz. If an ACP request stops unexpectedly, Bezz clears the unfinished reply and leaves the decision to retry with you.
 							</p>
 						</div>
 					</div>
 
 					<div class="split-2">
 						<article class="card">
-							<span class="badge badge--emerald">Shipped in v2.4.0</span>
+							<span class="badge badge--emerald">Playback and privacy</span>
 							<h3 class="card__title">OmarchyKit Daemon, 5-DB SQLCipher &amp; RAM Vault</h3>
 							<ul class="bullet-list">
-								<li>Built on <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> <code>v0.3.2</code> (<code>Core</code>, <code>Dbus</code>, <code>Crypto</code>, <code>AgentMesh</code>, <code>PlatformGui</code>, <code>UI</code>) with uniform <strong>5-DB SQLCipher</strong> auto-keying &amp; migration (<code>mesh.db</code>, <code>daemon.db</code>, <code>trust.db</code>, <code>vault-catalog.db</code>, <code>linked-playlists.db</code>)</li>
+								<li>Built on <a class="text-link" href="https://github.com/Nexartis/omarchy-kit" target="_blank" rel="noopener noreferrer"><code>Nexartis/omarchy-kit</code></a> (<code>Core</code>, <code>Dbus</code>, <code>Crypto</code>, <code>AgentMesh</code>, <code>PlatformGui</code>, <code>UI</code>) with uniform <strong>5-DB SQLCipher</strong> auto-keying &amp; migration (<code>mesh.db</code>, <code>daemon.db</code>, <code>trust.db</code>, <code>vault-catalog.db</code>, <code>linked-playlists.db</code>)</li>
 								<li>Single-owner headless daemon (<code>omarchy-rocks --daemon</code>, <code>acp</code>, <code>--mcp-bridge</code>) with systemd <code>LISTEN_FDS</code> socket survival (<code>adoptedListenFd_</code>) &amp; <code>0600</code> <code>AF_UNIX</code> sockets</li>
 								<li>RAM-only loopback <code>VaultStreamProxy</code> (per-chunk Merkle + AES-256-GCM verification, 8-chunk <code>OPENSSL_cleanse</code> LRU, anti-DNS-rebinding SSRF check, 15s stall &rarr; <code>504</code>) &amp; signed one-way linked playlists (<code>LinkedPlaylistManager</code>)</li>
-								<li>Bidirectional ACP v2 &amp; dual-spec MCP (<code>2025-11-25</code> + <code>2026-07-28</code>) across <strong>38 <code>bezz_*</code> tools</strong> with <code>rg_</code> grants, <code>TaintLatch</code> escalation &amp; ActionGate approvals</li>
+								<li>Bezz uses ACP for conversations and MCP for tools. Runtime grants and ActionGate approvals control which actions can run.</li>
 								<li><strong>Local-Only Privacy Shield</strong> (<code>Shift+J</code>) with instant MPRIS2 metadata redaction, fail-closed LAN cast refusal &amp; zero-breakage <code>aimvc</code> compat symlinks</li>
 							</ul>
 						</article>
@@ -218,7 +218,7 @@
 						</div>
 						<pre id="omarchy-install"><code>curl -fsSL https://omarchyrocks.com/install.sh | bash</code></pre>
 						<div class="code-card__head" style="border-top: 1px solid var(--border);">
-							<span>Build &amp; run 63 tests from source (with OmarchyKit)</span>
+							<span>Build &amp; run tests from source (with OmarchyKit)</span>
 							<button type="button" class="text-btn" data-copy-target="omarchy-build">Copy</button>
 						</div>
 						<pre id="omarchy-build"><code>git clone https://github.com/Nexartis/omarchy-kit.git

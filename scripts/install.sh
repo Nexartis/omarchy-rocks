@@ -7,13 +7,13 @@
 # Usage:
 #   curl -fsSL https://omarchyrocks.com/install.sh | bash
 #   curl -fsSL https://raw.githubusercontent.com/Nexartis/omarchy-rocks/prod/scripts/install.sh | bash
-#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.4.0] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
+#   ./scripts/install.sh [--prefix <dir>] [--system] [--from-source] [--version v2.4.1] [--skip-deps] [--skip-checksum] [--no-systemd] [--uninstall]
 
 set -euo pipefail
 
 REPO="${OMARCHY_ROCKS_REPO:-${AIMVC_REPO:-Nexartis/omarchy-rocks}}"
 OMARCHYKIT_REPO="${OMARCHYKIT_REPO:-Nexartis/omarchy-kit}"
-OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.4.0}"
+OMARCHYKIT_TAG="${OMARCHYKIT_TAG:-v0.5.0}"
 RELEASE_BASE="${OMARCHY_ROCKS_RELEASE_BASE:-${AIMVC_RELEASE_BASE:-https://omarchyrocks.com/releases}}"
 PREFIX="${HOME}/.local"
 SYSTEM_INSTALL=0
@@ -260,7 +260,7 @@ find_installed_omarchykit_prefix() {
       if [[ -n "$ver_file" ]]; then
         pkg_ver="$(sed -n 's/^set(PACKAGE_VERSION "\([^"]*\)")/\1/p' "$ver_file" | head -n1)"
         case "$pkg_ver" in
-          0.0.*|0.1.*|0.2.*|0.3.*) continue ;;
+          0.0.*|0.1.*|0.2.*|0.3.*|0.4.*) continue ;;
         esac
       fi
       printf '%s\n' "$cand"
@@ -275,7 +275,7 @@ build_from_source() {
   command -v cmake >/dev/null 2>&1 || err "cmake is required for --from-source."
   local src_dir="${TMPDIR_WORK}/src"
   mkdir -p "$src_dir"
-  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.4.0}}"
+  local tag_try="${REQUESTED_VERSION:-${TAG:-v2.4.1}}"
   local ver_try="${tag_try#v}"
   local src_archive="omarchy-rocks-${ver_try}-src.tar.gz"
   if curl -fsSL -o "${TMPDIR_WORK}/${src_archive}" "${RELEASE_BASE}/${tag_try}/${src_archive}" 2>/dev/null; then

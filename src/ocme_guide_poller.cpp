@@ -384,7 +384,7 @@ void OcmeGuidePoller::fetchNowPlayingHop(const TargetChannel &target, const QUrl
         QNetworkRequest req(url);
         req.setTransferTimeout(kTimeoutMs);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyRocks/2.4.0"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyRocks/2.4.1"));
         req.setRawHeader("Accept", "application/json");
 
         QNetworkReply *reply = m_nam->get(req);
@@ -521,7 +521,7 @@ void OcmeGuidePoller::fetchWeeklyScheduleHop(const TargetChannel &target, const 
         QNetworkRequest req(url);
         req.setTransferTimeout(kTimeoutMs);
         req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyRocks/2.4.0"));
+        req.setHeader(QNetworkRequest::UserAgentHeader, QStringLiteral("OmarchyRocks/2.4.1"));
         req.setRawHeader("Accept", "application/json");
 
         QNetworkReply *reply = m_nam->get(req);

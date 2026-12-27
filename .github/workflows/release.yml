@@ -7,11 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag (e.g. v2.4.0)'
+        description: 'Release tag (e.g. v2.4.1)'
         required: false
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  REQUESTED_TAG: ${{ inputs.tag }}
 
 jobs:
   build-arch-x86_64:
@@ -25,7 +28,7 @@ jobs:
       - name: Install Arch / Omarchy Qt 6 toolchain
         run: |
           pacman -Syu --noconfirm --needed \
-            git base-devel cmake dbus openssl sqlcipher zlib tar ffmpeg \
+            git base-devel cmake dbus openssl sqlcipher zlib tar ffmpeg python \
             qt6-base qt6-declarative qt6-multimedia qt6-multimedia-ffmpeg \
             qt6-svg qt6-wayland
 
@@ -33,9 +36,9 @@ jobs:
         with:
           path: omarchy-rocks
 
-      # OmarchyKit sibling checkout pinned to v0.4.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      # OmarchyKit sibling checkout pinned to v0.5.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
-        run: git clone --depth 1 --branch v0.4.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
+        run: git clone --depth 1 --branch v0.5.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Build, test, and stage release bundle
         run: |
@@ -43,11 +46,14 @@ jobs:
           chown -R builder omarchy-rocks omarchy-kit
           sed -i 's/^#en_US.UTF-8/en_US.UTF-8/' /etc/locale.gen
           locale-gen
-          su builder -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
-          su builder -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
           cd omarchy-rocks
-          VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="2.4.0"
+          runuser -u builder -- cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit"
+          runuser -u builder -- cmake --build build -j"$(nproc)"
+          runuser -u builder -- env LANG=en_US.UTF-8 QT_QPA_PLATFORM=offscreen dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error -V
+          VER="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt)"
+          test -n "$VER"
+          test "${REQUESTED_TAG:-v$VER}" = "v$VER"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$VER"; fi
           STAGE="dist/omarchy-rocks-${VER}-arch-x86_64"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
@@ -74,7 +80,7 @@ jobs:
       - name: Install Qt 6.8+ & build dependencies
         run: |
           dnf install -y --setopt=install_weak_deps=False \
-            git gcc-c++ cmake pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar shadow-utils ffmpeg-free \
+            git gcc-c++ cmake make python3 gzip util-linux glibc-langpack-en pkgconf-pkg-config openssl-devel sqlcipher-devel zlib-devel dbus-daemon tar shadow-utils ffmpeg-free \
             qt6-qtbase-devel qt6-qtdeclarative-devel qt6-qtmultimedia-devel \
             qt6-qtsvg-devel qt6-qtwayland-devel
 
@@ -82,22 +88,26 @@ jobs:
         with:
           path: omarchy-rocks
 
-      # OmarchyKit sibling checkout pinned to v0.4.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      # OmarchyKit sibling checkout pinned to v0.5.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
-        run: git clone --depth 1 --branch v0.4.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
+        run: git clone --depth 1 --branch v0.5.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Build & run full test suite
         run: |
           useradd -m builder
           chown -R builder omarchy-rocks omarchy-kit
-          su builder -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
-          su builder -c 'cd omarchy-rocks && dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
+          cd omarchy-rocks
+          runuser -u builder -- cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit"
+          runuser -u builder -- cmake --build build -j"$(nproc)"
+          runuser -u builder -- env LANG=en_US.UTF-8 QT_QPA_PLATFORM=offscreen dbus-run-session -- ctest --test-dir build --output-on-failure --no-tests=error -V
 
       - name: Package release tarball
         run: |
           cd omarchy-rocks
-          VER="${GITHUB_REF_NAME#v}"
-          [ -z "$VER" ] && VER="2.4.0"
+          VER="$(sed -n 's/^CMAKE_PROJECT_VERSION:STATIC=//p' build/CMakeCache.txt)"
+          test -n "$VER"
+          test "${REQUESTED_TAG:-v$VER}" = "v$VER"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then test "$GITHUB_REF_NAME" = "v$VER"; fi
           STAGE="dist/omarchy-rocks-${VER}-linux-${{ matrix.arch }}"
           DESTDIR="$PWD/$STAGE" cmake --install build --prefix /
           mkdir -p artifacts
@@ -110,6 +120,8 @@ jobs:
 
   publish-release:
     name: Publish GitHub Release & SHA256SUMS
+    permissions:
+      contents: write
     needs: [build-arch-x86_64, build-linux-matrix]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
@@ -126,7 +138,7 @@ jobs:
           cp scripts/install.sh release-assets/install.sh
           cp packaging/PKGBUILD release-assets/PKGBUILD
           cd release-assets
-          sha256sum *.tar.gz install.sh PKGBUILD > SHA256SUMS
+          sha256sum -- *.tar.gz install.sh PKGBUILD > SHA256SUMS
           cat SHA256SUMS
 
       - name: Publish GitHub Release
@@ -134,5 +146,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "${GITHUB_REF_NAME}" release-assets/* \
+            --verify-tag \
             --title "Omarchy Rocks (omarchy-rocks) ${GITHUB_REF_NAME}" \
             --generate-notes

@@ -386,7 +386,9 @@ private:
     bool m_wheelHeld = false;
     bool m_agentActedRecently = false;
     bool m_busy = false;
-    QString m_lastPrompt;
+    bool m_acpTurnActive = false;
+    quint64 m_turnGeneration = 0;
+    QString m_cliPrompt;
     QString m_streamingText;
     QString m_activeToolLabel;
     QVariantMap m_turnPendingCard;

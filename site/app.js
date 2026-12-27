@@ -16,9 +16,9 @@
 		},
 		console: {
 			src: './assets/omarchy-player-hero.webp',
-			alt: 'Omarchy Rocks v2.4.0 Architecture Overview graphic — minimalist dark Wayland cinema display silhouette',
+			alt: 'Dark silhouette of the Omarchy Rocks player',
 			caption:
-				'v2.4.0 Architecture Overview (illustrative graphic) — 5-DB SQLCipher encryption, RAM-only VaultStreamProxy, signed one-way linked playlists, OmarchyKit v0.3.2 daemon, and 38 bezz_* MCP tools.'
+				'Omarchy Rocks uses the OmarchyKit daemon for agent connections, encrypted local storage and signed playlist sharing.'
 		}
 	};
 
