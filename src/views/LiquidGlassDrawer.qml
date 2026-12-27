@@ -1874,17 +1874,22 @@ Item {
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 7
+                        snapMode: height >= 44 && height < 96 ? ListView.SnapToItem : ListView.NoSnap
                         clip: true
                         model: vault.videos
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
 
                         delegate: Rectangle {
                             required property var modelData
+                            id: vaultRow
+                            objectName: "vaultVideoRow"
+                            readonly property bool shortRow: ListView.view.height < 96
+                            readonly property bool narrow: width < 296
                             readonly property bool isPlayingThis: vault.activeVaultPath === modelData.vaultPath
                             readonly property bool isUploaded: !!modelData.isUploaded
                             readonly property bool isSelectedForShare: vault.selectedPaths.indexOf(modelData.vaultPath) >= 0
                             width: ListView.view.width
-                            implicitHeight: 96
+                            implicitHeight: shortRow ? 44 : 96
                             radius: 11
                             color: isPlayingThis
                                    ? theme.accentSoft
@@ -1904,8 +1909,8 @@ Item {
 
                             ColumnLayout {
                                 anchors.fill: parent
-                                anchors.margins: 8
-                                spacing: 6
+                                anchors.margins: vaultRow.shortRow ? 3 : 8
+                                spacing: vaultRow.shortRow ? 1 : 6
 
                                 RowLayout {
                                     Layout.fillWidth: true
@@ -1913,6 +1918,7 @@ Item {
 
                                     // 16:9 poster thumbnail + duration pill
                                     Rectangle {
+                                        visible: !vaultRow.shortRow
                                         implicitWidth: 84
                                         implicitHeight: 48
                                         radius: 7
@@ -1956,15 +1962,28 @@ Item {
                                             textFormat: Text.PlainText
                                             text: modelData.title || ""
                                             font.family: Tokens.sansFamily
-                                            font.pixelSize: 12
+                                            font.pixelSize: vaultRow.shortRow ? 11 : 12
+                                            ToolTip {
+                                                visible: vaultRow.shortRow && vMouse.containsMouse && vaultDetails.text.length > 0
+                                                width: vaultRow.width
+                                                delay: 500
+                                                contentItem: Text {
+                                                    textFormat: Text.PlainText
+                                                    text: vaultDetails.text
+                                                    color: theme.foreground
+                                                    elide: Text.ElideRight
+                                                }
+                                            }
                                             font.weight: Font.DemiBold
                                             color: theme.foreground
                                             elide: Text.ElideRight
                                         }
 
                                         Text {
+                                            id: vaultDetails
                                             Layout.fillWidth: true
                                             textFormat: Text.PlainText
+                                            visible: !vaultRow.shortRow
                                             text: (modelData.project || "") + (modelData.resolutionLabel ? (" · " + modelData.resolutionLabel) : "") + (modelData.sizeLabel ? (" · " + modelData.sizeLabel) : "")
                                             font.family: Tokens.monoFamily
                                             font.pixelSize: 10
@@ -1977,9 +1996,11 @@ Item {
                                 // Bottom status & 1-click actions row
                                 RowLayout {
                                     Layout.fillWidth: true
-                                    spacing: 6
+                                    spacing: vaultRow.narrow ? 3 : 6
 
                                     Rectangle {
+                                        Layout.fillWidth: vaultRow.narrow
+                                        Layout.minimumWidth: 24
                                         implicitHeight: 20
                                         implicitWidth: stLbl.implicitWidth + 10
                                         radius: 5
@@ -1990,6 +2011,9 @@ Item {
                                         Text {
                                             id: stLbl
                                             anchors.centerIn: parent
+                                            width: Math.max(0, parent.width - 4)
+                                            horizontalAlignment: Text.AlignHCenter
+                                            elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: isUploaded ? qsTr("ON OCME ✓") : qsTr("NOT ON OCME")
                                             font.family: Tokens.monoFamily
@@ -1999,11 +2023,11 @@ Item {
                                         }
                                     }
 
-                                    Item { Layout.fillWidth: true }
+                                    Item { visible: !vaultRow.narrow; Layout.fillWidth: true }
 
                                     Rectangle {
                                         implicitHeight: 22
-                                        implicitWidth: playBtnLbl.implicitWidth + 14
+                                        implicitWidth: playBtnLbl.implicitWidth + (vaultRow.narrow ? 8 : 14)
                                         radius: 6
                                         color: theme.accentSoft
                                         border.width: 1
@@ -2030,7 +2054,7 @@ Item {
                                     Rectangle {
                                         visible: !isUploaded
                                         implicitHeight: 22
-                                        implicitWidth: upBtnLbl.implicitWidth + 14
+                                        implicitWidth: upBtnLbl.implicitWidth + (vaultRow.narrow ? 8 : 14)
                                         radius: 6
                                         color: Qt.rgba(0.22, 0.91, 1.0, 0.14)
                                         border.width: 1
@@ -2056,7 +2080,7 @@ Item {
 
                                     Rectangle {
                                         implicitHeight: 22
-                                        implicitWidth: selLbl.implicitWidth + 10
+                                        implicitWidth: Math.max(22, selLbl.implicitWidth + 10)
                                         radius: 6
                                         color: isSelectedForShare ? Qt.rgba(0.55, 0.36, 0.96, 0.28) : Qt.rgba(1, 1, 1, 0.06)
                                         border.width: 1
@@ -2082,7 +2106,8 @@ Item {
 
                                     Rectangle {
                                         implicitHeight: 22
-                                        implicitWidth: togLbl.implicitWidth + 10
+                                        objectName: "vaultOcmeToggle"
+                                        implicitWidth: Math.max(22, togLbl.implicitWidth + 10)
                                         radius: 6
                                         color: Qt.rgba(1, 1, 1, 0.06)
                                         border.width: 1

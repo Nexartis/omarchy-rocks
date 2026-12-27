@@ -1931,6 +1931,24 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         CreatorUploadManager uploader(&backend);
+        // A pending row exposes all four actions. Never read the user's Vault.
+        QTemporaryDir vaultRoot;
+        QVERIFY(vaultRoot.isValid());
+        QFile registry(vaultRoot.filePath("vault-registry.json"));
+        QVERIFY(registry.open(QIODevice::WriteOnly));
+        const QJsonObject pending{{"id", "pending-row"}, {"title", "Pending"},
+                                  {"sha256", QString(64, QLatin1Char('a'))}, {"ocmeStatus", "not_uploaded"},
+                                  {"filePath", vaultRoot.filePath("absent.dummy")}};
+        registry.write(QJsonDocument(QJsonObject{{"videos", QJsonArray{pending}}}).toJson());
+        registry.close();
+        const QByteArray previousRoot = qgetenv("OMARCHY_VAULT_ROOT");
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.path().toUtf8());
+        const auto restoreRoot = qScopeGuard([&] {
+            if (previousRoot.isNull())
+                qunsetenv("OMARCHY_VAULT_ROOT");
+            else
+                qputenv("OMARCHY_VAULT_ROOT", previousRoot);
+        });
         LocalVaultManager vault(&backend);
         LinkedPlaylistManager linkedPlaylists(&backend, &vault, dir.filePath("linked"));
         bezz.setCastManager(&castManager);
@@ -2026,6 +2044,15 @@ private slots:
             QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
                               tab->mapToScene(tab->boundingRect().center()).toPoint());
         };
+        // Danish has wider status and playback labels than English.
+        QFile language(dir.filePath("vault-language"));
+        QVERIFY(language.open(QIODevice::WriteOnly));
+        language.write("da\n");
+        language.close();
+        Translator danish(language.fileName());
+        QVERIFY(QCoreApplication::installTranslator(&danish));
+        engine.retranslate();
+        QTRY_VERIFY(directoryFits());
         clickTab(item(drawerSlot, "channelTab-vault"));
         auto *vaultList = item(drawerSlot, "channelVaultList");
         auto *linkedToggle = item(drawerSlot, "channelLinkedToggle");
@@ -2034,7 +2061,20 @@ private slots:
         QTRY_VERIFY2(vaultList->height() >= 40, "Keep a usable Vault viewport below the channel tabs");
         QVERIFY(drawerSlot->boundingRect().contains(
             linkedToggle->mapRectToItem(drawerSlot, linkedToggle->boundingRect())));
+        QTRY_COMPARE(vaultList->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(vaultList, "positionViewAtEnd"));
+        QTRY_VERIFY(item(vaultList, "vaultOcmeToggle"));
+        auto *toggle = item(vaultList, "vaultOcmeToggle");
+        QVERIFY(toggle->isVisible());
+        QTRY_VERIFY2(vaultList->boundingRect().contains(
+            toggle->mapRectToItem(vaultList, toggle->boundingRect())),
+            "Keep the entire pending-row status toggle inside the scrolled Vault");
+        auto *row = item(vaultList, "vaultVideoRow");
+        QVERIFY(row && vaultList->boundingRect().contains(row->mapRectToItem(vaultList, row->boundingRect())));
         clickTab(item(drawerSlot, "channelTab-ocme"));
+        QTRY_VERIFY(directoryFits());
+        QCoreApplication::removeTranslator(&danish);
+        engine.retranslate();
         QTRY_VERIFY(directoryFits());
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("drawerOpen").toBool());
