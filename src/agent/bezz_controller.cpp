@@ -3956,10 +3956,20 @@ void BezzController::registerActiveDoorIfEligible() {
         m_lastDoorHeartbeatMs = 0;
     }
 
+    // This host currently owns only the personal context. Do not advertise
+    // a presenter to a broker whose challenges the UI cannot consume.
+    const auto report = client.health(300, &err);
+    const auto health = report.value("result").toObject();
+    if (!err.isEmpty() || report.contains("error") || report.value("jsonrpc") != "2.0"
+        || report.value("id").toInteger() != 1 || health.value("service") != "omarchy-meshd"
+        || health.value("status") != "healthy" || health.value("active_context_id") != "personal"
+        || !health.value("capabilities").toObject().value("approval_movable_v2").toBool())
+        return;
     const QString desiredDoorId = QStringLiteral("door_rocks_%1").arg(::getpid());
     const QJsonObject regResp = client.doorRegister(
         QJsonObject{
             {QStringLiteral("door_id"), desiredDoorId},
+            {QStringLiteral("context_id"), QStringLiteral("personal")},
             {QStringLiteral("app_id"), m_identity.appId},
             {QStringLiteral("window_class"), m_identity.appId},
             {QStringLiteral("surface_kind"), QStringLiteral("desktop_app")},
@@ -4046,7 +4056,19 @@ void BezzController::presentMeshApprovals(const QJsonArray &approvals) {
 
     const QJsonObject first = approvals.first().toObject();
     const QString approvalId = first.value(QStringLiteral("approval_id")).toString().trimmed();
-    if (approvalId.isEmpty() || first.value(QStringLiteral("routed_door_id")).toString() != m_activeDoorId
+    const qint64 presentation = first.value(QStringLiteral("generation")).toInteger();
+    if (currentIsMesh && (presentation != m_pendingExceptionGate.value(QStringLiteral("presentationGeneration")).toLongLong()
+                          || approvalId != m_pendingExceptionGate.value(QStringLiteral("approvalId")).toString()
+                          || first.value(QStringLiteral("challenge_id")).toString() != m_pendingExceptionGate.value(QStringLiteral("challengeId")).toString()
+                          || first.value(QStringLiteral("proposal_digest")).toString() != m_pendingExceptionGate.value(QStringLiteral("proposalDigest")).toString()
+                          || first.value(QStringLiteral("nonce")).toString() != m_pendingExceptionGate.value(QStringLiteral("nonce")).toString())) {
+        // A slot can move away and return between polls. Dismiss the old sheet
+        // before presenting the next generation so it must arm again.
+        m_pendingExceptionGate.clear();
+        emit pendingExceptionGateChanged();
+        return;
+    }
+    if (presentation < 1 || first.value("context_id") != "personal" || approvalId.isEmpty() || first.value(QStringLiteral("routed_door_id")).toString() != m_activeDoorId
         || first.value(QStringLiteral("status")).toString() != QLatin1String("pending")
         || first.value(QStringLiteral("challenge_id")).toString().isEmpty()
         || first.value(QStringLiteral("nonce")).toString().isEmpty()
@@ -4078,6 +4100,7 @@ void BezzController::presentMeshApprovals(const QJsonArray &approvals) {
     m_pendingExceptionGate = QVariantMap{
         {QStringLiteral("approvalId"), approvalId},
         {QStringLiteral("routedViaMesh"), true},
+        {QStringLiteral("presentationGeneration"), presentation},
         {QStringLiteral("routedDoorId"), m_activeDoorId},
         {QStringLiteral("expiresAtMs"), expiresMs},
         {QStringLiteral("proposalDigest"), first.value(QStringLiteral("proposal_digest")).toString()},
@@ -4258,6 +4281,9 @@ bool BezzController::resolvePendingGate(const QString &proposalId, const QString
                 return false;
             request.insert(QStringLiteral("approval_id"), approvalId);
             request.insert(QStringLiteral("door_id"), door);
+            request.insert(QStringLiteral("context_id"), QStringLiteral("personal"));
+            request.insert(QStringLiteral("generation"), m_pendingExceptionGate.value(QStringLiteral("presentationGeneration")).toLongLong());
+            request.insert(QStringLiteral("proposal_digest"), digest);
         } else {
             request.insert(QStringLiteral("challenge_id"), cid);
         }
@@ -4275,7 +4301,13 @@ bool BezzController::resolvePendingGate(const QString &proposalId, const QString
             if (reply.value(QStringLiteral("result")).toObject().value(QStringLiteral("ok")).toBool())
                 return reply;
             // A timeout can follow a durable decision. Never replay the action.
-            return client.approvalStatus(approvalId, 500);
+            const auto status = client.approvalStatus(approvalId, 500);
+            const auto state = status.value("result").toObject();
+            if (state.value("generation") != request.value("generation")
+                || state.value("proposal_digest") != request.value("proposal_digest")
+                || state.value("routed_door_id") != request.value("door_id"))
+                return QJsonObject{};
+            return status;
         }, [this, cid, generation, mesh, approvalId, approve, cancel, digest, door](const QJsonObject &reply) {
             if (generation != m_approvalGeneration)
                 return;
