@@ -16,6 +16,8 @@ Item {
     property Item backdropSource: null
     property bool open: false
     property bool docked: true
+    property bool panelScrolls: false
+    property real viewportBottom: height
     property bool bottomDocked: false
     property string activeTab: "explorer" // "explorer" | "channels" | "bezz"
     property bool pinned: false
@@ -32,6 +34,22 @@ Item {
     property string expandedCommunityId: ""
     property bool showDidDetails: false
     property string pendingFocusTarget: ""
+
+    // Reserve one complete short row as the seek bar or a transfer message takes space.
+    // The normal stack needs 266 px including the row, plus any transfer message.
+    // The header, margins, four gaps, search field and share bar can yield 72 px.
+    readonly property bool localVault: docked && activeTab === "channels"
+                                       && channelsSubTab === "vault" && !showLinkedPlaylists
+    readonly property real vaultNaturalHeight: 266 + (vaultStatus.visible
+                                                      ? vaultStatus.implicitHeight + shareVaultCol.spacing : 0)
+    readonly property int vaultSpacingBudget: 72
+    readonly property real minimumVaultHeight: localVault ? vaultNaturalHeight - vaultSpacingBudget : 0
+    readonly property real vaultCompression: localVault
+        ? Math.max(0, Math.min(1, (vaultNaturalHeight - height) / vaultSpacingBudget)) : 0
+
+    function vaultSpace(normal, minimum) {
+        return normal - Math.ceil((normal - minimum) * vaultCompression)
+    }
 
     readonly property bool hovered: drawerHover.hovered
     readonly property bool typingActive: root.open && (playlistSearchField.activeFocusField
@@ -252,6 +270,7 @@ Item {
             onClicked: function(mouse) { mouse.accepted = true }
         }
         WheelHandler {
+            enabled: !root.panelScrolls
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: function(event) { event.accepted = true }
         }
@@ -266,7 +285,7 @@ Item {
             // =============================================================
             Item {
                 Layout.fillWidth: true
-                implicitHeight: root.docked ? 40 : (drawerCard.width < 320 ? 42 : 48)
+                implicitHeight: root.docked ? root.vaultSpace(40, 30) : (drawerCard.width < 320 ? 42 : 48)
 
                 RowLayout {
                     anchors.fill: parent
@@ -1373,14 +1392,14 @@ Item {
                 visible: root.activeTab === "channels"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 8
+                spacing: root.vaultSpace(8, 2)
 
                 // Sub-tabs row + actions
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
-                    Layout.topMargin: 10
+                    Layout.topMargin: root.vaultSpace(10, 2)
                     spacing: channelPane.compact ? 3 : 6
 
                     Repeater {
@@ -1625,8 +1644,8 @@ Item {
                     Layout.fillHeight: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
-                    Layout.bottomMargin: 12
-                    spacing: 8
+                    Layout.bottomMargin: root.vaultSpace(12, 2)
+                    spacing: root.vaultSpace(8, 2)
 
                     // Filter chips: All | Pending OCME | On OCME
                     RowLayout {
@@ -1731,6 +1750,7 @@ Item {
 
                     SearchField {
                         id: vaultSearchField
+                        Layout.preferredHeight: root.vaultSpace(implicitHeight, 28)
                         visible: !root.showLinkedPlaylists
                         Layout.fillWidth: true
                         iconName: "search"
@@ -2138,7 +2158,8 @@ Item {
                     // Compact E2EE Share Vault Action Bar (Creator Cubi + Thread Mesh)
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: shareVaultCol.implicitHeight + 14
+                        readonly property int verticalPadding: root.vaultSpace(7, 2)
+                        implicitHeight: shareVaultCol.implicitHeight + 2 * verticalPadding
                         radius: 10
                         color: Qt.rgba(0.55, 0.36, 0.96, 0.10)
                         border.width: 1
@@ -2148,6 +2169,8 @@ Item {
                             id: shareVaultCol
                             anchors.fill: parent
                             anchors.margins: 7
+                            anchors.topMargin: parent.verticalPadding
+                            anchors.bottomMargin: parent.verticalPadding
                             spacing: 5
 
                             RowLayout {
@@ -2241,6 +2264,7 @@ Item {
                             }
 
                             Text {
+                                id: vaultStatus
                                 visible: vault.shareVaultStatus.length > 0 || vault.shareVaultError.length > 0
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
@@ -2249,6 +2273,27 @@ Item {
                                 font.pixelSize: 9
                                 color: vault.shareVaultError.length > 0 ? "#fbbf24" : "#c4b5fd"
                                 elide: Text.ElideRight
+                                objectName: "vaultTransferStatus"
+                                activeFocusOnTab: truncated
+                                Accessible.name: text
+                                HoverHandler { id: statusHover }
+                                ToolTip {
+                                    id: statusTip
+                                    // Read-only detail must not intercept scroll input.
+                                    enabled: false
+                                    objectName: "vaultTransferDetail"
+                                    visible: vaultStatus.visible && vaultStatus.truncated
+                                             && (statusHover.hovered || vaultStatus.activeFocus)
+                                             && (!root.panelScrolls || vaultStatus.mapToItem(root, 0, vaultStatus.height).y
+                                                                      <= root.viewportBottom)
+                                    width: Math.min(360, root.width - 16)
+                                    contentItem: Text {
+                                        text: vaultStatus.text
+                                        color: statusTip.palette.toolTipText
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
                             }
                         }
                     }
