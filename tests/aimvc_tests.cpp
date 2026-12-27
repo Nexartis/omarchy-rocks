@@ -5002,7 +5002,7 @@ private slots:
         const AppIdentity id;
         QCOMPARE(id.appId, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.displayName, QStringLiteral("Omarchy Rocks"));
-        QCOMPARE(id.version, QStringLiteral("2.4.0"));
+        QCOMPARE(id.version, QStringLiteral("2.4.1"));
         QCOMPARE(id.configFolder, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.mcpServerName, QStringLiteral("omarchy-rocks"));
         QCOMPARE(id.toolPrefix, QStringLiteral("bezz_"));
@@ -5182,10 +5182,11 @@ private slots:
                 acpShim.setProcessEnvironment(buildHeadlessEnv());
                 acpShim.start(binPath, {QStringLiteral("acp"), QStringLiteral("--socket"), acpSock});
                 QVERIFY(acpShim.waitForStarted(5000));
-                acpShim.write(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}})" "\n");
+                acpShim.write(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}})" "\n");
                 acpShim.closeWriteChannel();
                 QVERIFY(acpShim.waitForFinished(5000));
                 const QJsonObject acpOut = QJsonDocument::fromJson(acpShim.readAllStandardOutput().trimmed()).object();
+                QCOMPARE(acpOut.value("result").toObject().value("protocolVersion").toInt(), 1);
                 QCOMPARE(acpOut.value("result").toObject().value("agentInfo").toObject().value("name").toString(),
                          QStringLiteral("bezz"));
             }
@@ -5844,6 +5845,168 @@ private slots:
         daemon.stop();
     }
 
+    void bezzAcpStopsWithoutReplay() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        Backend backend(root.filePath("cfg"));
+        QVERIFY(ConsentStore(backend.configDir()).grant("codrive", true, false, false, true, "agy").isGranted());
+        QList<QJsonObject> sent;
+        BezzController bezz(&backend, root.filePath("state"), root.filePath("data"), true, false);
+        auto *client = bezz.findChild<AcpClient *>();
+        QVERIFY(client);
+        const auto reply = [client](QJsonValue id, QJsonObject result) {
+            client->feedMessage({{"jsonrpc", "2.0"}, {"id", id}, {"result", result}});
+        };
+        const auto openSession = [&] {
+            client->connectTransport([&sent](const QJsonObject &msg) { sent.append(msg); }, root.path());
+            QCOMPARE(sent.size(), 1);
+            QCOMPARE(sent.first().value("params").toObject().value("protocolVersion").toInt(), 1);
+            reply(sent.takeFirst().value("id"), {{"protocolVersion", 1}});
+            QCOMPARE(sent.size(), 1);
+            QCOMPARE(sent.first().value("method").toString(), QStringLiteral("session/new"));
+            reply(sent.takeFirst().value("id"), {{"sessionId", "fixture"}});
+        };
+        openSession();
+        QVERIFY(bezz.osAgentActive());
+        const auto chunk = [client](const QString &text) {
+            const QJsonObject update{{"sessionUpdate", "agent_message_chunk"},
+                                     {"content", QJsonObject{{"type", "text"}, {"text", text}}}};
+            client->feedMessage({{"jsonrpc", "2.0"}, {"method", "session/update"},
+                                 {"params", QJsonObject{{"sessionId", "fixture"}, {"update", update}}}});
+        };
+
+        // This prompt would immediately add a channel card if the local curator replayed it.
+        const auto initial = bezz.chatEntries().size();
+        client->setPrivacyPolicy(OmarchyKit::Core::PrivacyTier::LocalOnly);
+        bezz.sendMessage("What's live right now?");
+        QVERIFY(!bezz.busy());
+        QVERIFY(sent.isEmpty());
+        QCOMPARE(bezz.chatEntries().size(), initial + 2);
+        QCOMPARE(bezz.chatEntries().last().toMap().value("sender").toString(), QStringLiteral("system"));
+        client->setPrivacyPolicy(OmarchyKit::Core::PrivacyTier::Standard);
+
+        for (const QString &stop : QStringList{"cancelled", "missing", "rpc", "timeout", "local_cancel", "disconnect"}) {
+            const auto before = bezz.chatEntries().size();
+            client->setPromptTimeoutMs(stop == "timeout" ? 20 : 5000);
+            bezz.sendMessage("What's live right now?");
+            QCOMPARE(sent.size(), 1);
+            QCOMPARE(sent.first().value("method").toString(), QStringLiteral("session/prompt"));
+            const auto id = sent.takeFirst().value("id");
+            QVERIFY(bezz.busy());
+            chunk("unfinished");
+            QCOMPARE(bezz.streamingText(), QStringLiteral("unfinished"));
+            if (stop == "rpc") {
+                client->feedMessage({{"jsonrpc", "2.0"}, {"id", id},
+                                     {"error", QJsonObject{{"code", -32000}, {"message", "fixture error"}}}});
+            } else if (stop == "timeout") {
+                QTRY_VERIFY_WITH_TIMEOUT(!bezz.busy(), 1000);
+            } else if (stop == "local_cancel" || stop == "disconnect") {
+                if (stop == "disconnect")
+                    client->disconnectClient();
+                else
+                    client->cancel();
+                QCOMPARE(sent.size(), 1);
+                QCOMPARE(sent.takeFirst().value("method").toString(), QStringLiteral("session/cancel"));
+                reply(id, {{"stopReason", "end_turn"}});
+            } else {
+                reply(id, stop == "missing" ? QJsonObject{} : QJsonObject{{"stopReason", stop}});
+            }
+            QVERIFY(!bezz.busy());
+            QVERIFY(bezz.streamingText().isEmpty());
+            QVERIFY(bezz.activeToolLabel().isEmpty());
+            const auto entries = bezz.chatEntries();
+            QCOMPARE(entries.size(), before + 2);
+            QCOMPARE(entries.last().toMap().value("sender").toString(), QStringLiteral("system"));
+            QVERIFY(entries.last().toMap().value("card").toMap().isEmpty());
+            QCOMPARE(entries.last().toMap().value("text").toString().contains("cancelled"),
+                     stop == "cancelled" || stop == "local_cancel");
+            chunk("late");
+            reply(id, {{"stopReason", "end_turn"}});
+            QVERIFY(bezz.streamingText().isEmpty());
+            QCOMPARE(bezz.chatEntries(), entries);
+            if (stop == "missing" || stop == "timeout") {
+                QVERIFY(!bezz.acpConnected());
+                QCOMPARE(sent.size(), 1);
+                QCOMPARE(sent.takeFirst().value("method").toString(), QStringLiteral("session/cancel"));
+            }
+            QVERIFY(sent.isEmpty());
+            if (!bezz.acpConnected())
+                openSession();
+
+            // Only an explicit new turn may publish its own completed reply.
+            bezz.sendMessage("Fresh request");
+            QCOMPARE(sent.size(), 1);
+            chunk("fresh reply");
+            reply(sent.takeFirst().value("id"), {{"stopReason", "end_turn"}});
+            QVERIFY(!bezz.busy());
+            QCOMPARE(bezz.chatEntries().last().toMap().value("text").toString(), QStringLiteral("fresh reply"));
+        }
+
+        // The first turn's delayed import must neither save a playlist nor appear in the next reply.
+        QTcpServer hub;
+        QVERIFY(hub.listen(QHostAddress::LocalHost, 0));
+        backend.playlistHub()->setHubUrl(QStringLiteral("http://127.0.0.1:%1").arg(hub.serverPort()));
+        const int beforeImport = backend.smartChannelCount();
+        bezz.sendMessage("Import fixture");
+        QCOMPARE(sent.size(), 1);
+        const auto interrupted = sent.takeFirst().value("id");
+        QJsonObject result;
+        bezz.invokeMcpToolAsync("bezz_import_community_playlist", {{"playlistId", "fixture"}},
+                                [&](const QJsonObject &response) { result = response; });
+        QTRY_VERIFY(hub.hasPendingConnections());
+        auto *peer = hub.nextPendingConnection();
+        QTRY_VERIFY(peer->bytesAvailable() > 0);
+        peer->readAll();
+        reply(interrupted, {{"stopReason", "cancelled"}});
+        bezz.sendMessage("Fresh request");
+        QCOMPARE(sent.size(), 1);
+        const QByteArray body = R"({"ok":true,"playlist":{"id":"fixture","title":"Fixture","items":[{"title":"Test","sourceUri":"https://www.youtube.com/watch?v=fixture1234"}]}})";
+        peer->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: "
+                    + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+        peer->disconnectFromHost();
+        QTRY_COMPARE(result.value("error").toString(), QStringLiteral("acp_turn_ended"));
+        QCOMPARE(backend.smartChannelCount(), beforeImport);
+        QVERIFY(bezz.busy());
+        chunk("fresh reply");
+        reply(sent.takeFirst().value("id"), {{"stopReason", "end_turn"}});
+        const auto last = bezz.chatEntries().last().toMap();
+        QCOMPARE(last.value("text").toString(), QStringLiteral("fresh reply"));
+        QVERIFY(last.value("card").toMap().isEmpty());
+    }
+
+    void bezzAcpCancelsPendingPermission() {
+        QTemporaryDir root;
+        QVERIFY(root.isValid());
+        Backend backend(root.filePath("cfg"));
+        BezzController bezz(&backend, root.filePath("state"), root.filePath("data"), true, false);
+        QList<QJsonObject> out;
+        OmarchyKit::AgentMesh::AcpServer server;
+        server.setOutboundSender([&out](const QJsonObject &msg) { out.append(msg); });
+        server.setPromptHandler(bezz.createAcpPromptHandler());
+        server.feedLine(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}})");
+        server.handleMessage({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "session/new"},
+                              {"params", QJsonObject{{"cwd", root.path()}, {"mcpServers", QJsonArray{}}}}});
+        QCOMPARE(out.size(), 2);
+        const auto sid = out.last().value("result").toObject().value("sessionId").toString();
+        QVERIFY(!sid.isEmpty());
+        out.clear();
+        const auto channels = backend.channels();
+        const QJsonArray blocks{QJsonObject{{"type", "text"}, {"text", "[request_permission] curate ambient"}}};
+        server.handleMessage({{"jsonrpc", "2.0"}, {"id", 3}, {"method", "session/prompt"},
+                              {"params", QJsonObject{{"sessionId", sid}, {"prompt", blocks}}}});
+        QCOMPARE(out.size(), 1);
+        QCOMPARE(out.first().value("method").toString(), QStringLiteral("session/request_permission"));
+        const auto permission = out.takeFirst().value("id");
+        server.handleMessage({{"jsonrpc", "2.0"}, {"method", "session/cancel"},
+                              {"params", QJsonObject{{"sessionId", sid}}}});
+        const QJsonObject selected{{"outcome", "selected"}, {"optionId", "allow_once"}};
+        server.handleMessage({{"jsonrpc", "2.0"}, {"id", permission}, {"result", QJsonObject{{"outcome", selected}}}});
+        QCOMPARE(out.size(), 1);
+        QCOMPARE(out.first().value("id").toInt(), 3);
+        QCOMPARE(out.first().value("result").toObject().value("stopReason").toString(), QStringLiteral("cancelled"));
+        QCOMPARE(backend.channels(), channels);
+    }
+
     void acpServerBidirectionalAndSignedAgentCard() {
         using namespace OmarchyKit::AgentMesh;
         using namespace OmarchyKit::Core;
@@ -5878,6 +6041,10 @@ private slots:
         const QVector<AcpAgentManifest> loaded = AgentsDirProjection::loadAgentsDir(opts.agentsDir);
         QCOMPARE(loaded.size(), 1);
         QCOMPARE(loaded.first().agentId, QStringLiteral("bezz"));
+        QVERIFY(loaded.first().capabilities.contains(QStringLiteral("acp.v1")));
+        QVERIFY(!loaded.first().capabilities.contains(QStringLiteral("acp.v2")));
+        QVERIFY(daemon.healthReport().capabilities.value("acp_v1").toBool());
+        QVERIFY(!daemon.healthReport().capabilities.contains("acp_v1_v2"));
 
         // 2. Verify signed A2A /.well-known/agent-card.json over control.sock (Ed25519 + ML-DSA-65).
         const QJsonObject cardResp = callUnixRpcThreaded(daemon.controlSocketPath(), QStringLiteral("agents.card"));
@@ -5951,9 +6118,10 @@ private slots:
                 return false;
             };
 
-            sendObj({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"}, {"params", QJsonObject{{"protocolVersion", 2}}}});
+            sendObj({{"jsonrpc", "2.0"}, {"id", 1}, {"method", "initialize"},
+                     {"params", QJsonObject{{"protocolVersion", 1}, {"clientCapabilities", QJsonObject{}}}}});
             QJsonObject initRes;
-            if (!waitResponseId(1, &initRes) || initRes.value("result").toObject().value("protocolVersion").toInt() != 2)
+            if (!waitResponseId(1, &initRes) || initRes.value("result").toObject().value("protocolVersion").toInt() != 1)
                 return;
 
             sendObj({{"jsonrpc", "2.0"}, {"id", 2}, {"method", "session/new"}, {"params", QJsonObject{{"cwd", cwdPath}}}});
@@ -6228,7 +6396,7 @@ private slots:
                 AcpServer srv;
                 srv.setOutboundSender([&outbound](const QJsonObject &obj) { outbound.append(obj); });
                 daemon.attachDefaultAcpHandler(&srv, badPeer);
-                srv.feedLine(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":2}})");
+                srv.feedLine(R"({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{}}})");
                 srv.feedLine(QJsonDocument(QJsonObject{
                     {"jsonrpc", "2.0"},
                     {"id", 2},

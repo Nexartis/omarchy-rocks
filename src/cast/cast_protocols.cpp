@@ -164,7 +164,7 @@ QByteArray buildSsdpSearchDatagram(const QString &searchTarget) {
                "MAN: \"ssdp:discover\"\r\n"
                "MX: 2\r\n"
                "ST: %1\r\n"
-               "USER-AGENT: Linux/6.0 UPnP/1.1 OmarchyRocks/2.4.0\r\n"
+               "USER-AGENT: Linux/6.0 UPnP/1.1 OmarchyRocks/2.4.1\r\n"
                "\r\n")
         .arg(searchTarget)
         .toUtf8();

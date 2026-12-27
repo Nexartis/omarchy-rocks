@@ -12,7 +12,7 @@
 namespace {
 
 constexpr const char *kDefaultPlaylistHubUrl = "https://aimvc-playlists-api.nexartis.workers.dev";
-constexpr const char *kHubUserAgent = "OmarchyRocks/2.4.0 (Linux; Omarchy)";
+constexpr const char *kHubUserAgent = "OmarchyRocks/2.4.1 (Linux; Omarchy)";
 constexpr int kRequestTimeoutMs = 15000;
 
 QString normalizeHubBase(const QString &raw) {

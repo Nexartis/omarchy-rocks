@@ -29,9 +29,9 @@ jobs:
         with:
           path: omarchy-rocks
 
-      # OmarchyKit sibling checkout pinned to v0.4.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
+      # OmarchyKit sibling checkout pinned to v0.5.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
-        run: git clone --depth 1 --branch v0.4.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
+        run: git clone --depth 1 --branch v0.5.0 https://github.com/Nexartis/omarchy-kit.git omarchy-kit
 
       - name: Set up unprivileged test user and locale
         run: |
@@ -44,7 +44,9 @@ jobs:
 
       - name: Build
         run: |
-          su tester -c 'cd omarchy-rocks && cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHY_ROCKS_BUILD_REVIEW=ON -DOMARCHY_ROCKS_TEST_PLAYLIST_TOOL=ON -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit" && cmake --build build -j"$(nproc)"'
+          cd omarchy-rocks
+          runuser -u tester -- cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DOMARCHY_ROCKS_BUILD_REVIEW=ON -DOMARCHY_ROCKS_TEST_PLAYLIST_TOOL=ON -DOMARCHYKIT_SOURCE_DIR="$PWD/../omarchy-kit"
+          runuser -u tester -- cmake --build build -j"$(nproc)"
 
       - name: Run unit, security, i18n, and QML tests
         run: su tester -c 'cd omarchy-rocks && LANG=en_US.UTF-8 dbus-run-session -- env QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure --no-tests=error -V'
@@ -54,8 +56,9 @@ jobs:
           cd omarchy-rocks
           su tester -c './build/omarchy-rocks --version'
           su tester -c './build/omarchy-rocks --help >/dev/null'
-          ldd ./build/omarchy-rocks | grep -q 'libsqlcipher\.so'
-          if ldd ./build/omarchy-rocks | grep -q 'libsqlite3\.so'; then
+          libs="$(ldd ./build/omarchy-rocks)"
+          grep -q 'libsqlcipher\.so' <<<"$libs"
+          if grep -q 'libsqlite3\.so' <<<"$libs"; then
             echo "ERROR: libsqlite3.so must not be linked alongside libsqlcipher.so"
             exit 1
           fi

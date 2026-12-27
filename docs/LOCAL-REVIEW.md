@@ -4,7 +4,7 @@ Use `omarchy-rocks-review` to prepare a one-item playlist for Squircle (Nabu) or
 
 ## Build and test
 
-Use a Linux checkout with the normal Rocks dependencies, a sibling Kit source tree with the reviewed playlist v1 codec and `/usr/bin/ffprobe` with the `fd` protocol. The review tool builds by default with Kit 0.4. The CI build uses v0.4.0. The commands below assume the sibling directory is named `kit`.
+Use a Linux checkout with the normal Rocks dependencies, a sibling Kit source tree with the reviewed playlist v1 codec and `/usr/bin/ffprobe` with the `fd` protocol. The review tool builds by default with Kit 0.5. The CI build uses v0.5.0. The commands below assume the sibling directory is named `kit`.
 
 ```bash
 umask 077
