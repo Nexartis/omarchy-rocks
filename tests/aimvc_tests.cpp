@@ -1931,7 +1931,26 @@ private slots:
         BezzController bezz(&backend, stateDir.path(), dataDir.path(), true, false);
         CastManager castManager(&backend, false);
         CreatorUploadManager uploader(&backend);
+        // A pending row exposes all four actions. Never read the user's Vault.
+        QTemporaryDir vaultRoot;
+        QVERIFY(vaultRoot.isValid());
+        QFile registry(vaultRoot.filePath("vault-registry.json"));
+        QVERIFY(registry.open(QIODevice::WriteOnly));
+        const QJsonObject pending{{"id", "pending-row"}, {"title", "Pending"},
+                                  {"sha256", QString(64, QLatin1Char('a'))}, {"ocmeStatus", "not_uploaded"},
+                                  {"filePath", vaultRoot.filePath("absent.dummy")}};
+        registry.write(QJsonDocument(QJsonObject{{"videos", QJsonArray{pending}}}).toJson());
+        registry.close();
+        const QByteArray previousRoot = qgetenv("OMARCHY_VAULT_ROOT");
+        qputenv("OMARCHY_VAULT_ROOT", vaultRoot.path().toUtf8());
+        const auto restoreRoot = qScopeGuard([&] {
+            if (previousRoot.isNull())
+                qunsetenv("OMARCHY_VAULT_ROOT");
+            else
+                qputenv("OMARCHY_VAULT_ROOT", previousRoot);
+        });
         LocalVaultManager vault(&backend);
+        LinkedPlaylistManager linkedPlaylists(&backend, &vault, dir.filePath("linked"));
         bezz.setCastManager(&castManager);
         bezz.setSkinManager(&skin);
         DesktopWindowController desktopWin;
@@ -1968,6 +1987,7 @@ private slots:
         engine.rootContext()->setContextProperty("castManager", &castManager);
         engine.rootContext()->setContextProperty("uploader", &uploader);
         engine.rootContext()->setContextProperty("vault", &vault);
+        engine.rootContext()->setContextProperty("linkedPlaylists", &linkedPlaylists);
         engine.rootContext()->setContextProperty("desktopWin", &desktopWin);
         engine.load(QUrl("qrc:/Main.qml"));
         QVERIFY(!engine.rootObjects().isEmpty());
@@ -1996,6 +2016,69 @@ private slots:
         window->resize(460, 380);
         QTRY_VERIFY2(!flag->isVisible(), "Flag covers the idle headline in a quarter tile");
 
+        // The Channels tab strip must fit its actual dock, including the action column.
+        QTest::keyClick(window, Qt::Key_G);
+        QTRY_VERIFY(drawerSlot->isVisible() && drawerSlot->width() > 0
+                    && qAbs(drawerSlot->width() - drawerSlot->property("activeTargetW").toReal()) < 0.5);
+        const auto directoryFits = [&] {
+            QList<QRectF> seen;
+            for (const auto *name : {"channelDrawerPin", "channelDrawerClose", "channelTab-ocme",
+                                     "channelTab-vault", "channelTab-playlists", "channelTab-community",
+                                     "channelDirectoryRefresh", "channelDirectoryList"}) {
+                auto *control = item(drawerSlot, QString::fromLatin1(name));
+                if (!control || !control->isVisible())
+                    return false;
+                const auto bounds = control->mapRectToItem(drawerSlot, control->boundingRect());
+                if (bounds.width() < 24 || bounds.height() < 24 || !drawerSlot->boundingRect().contains(bounds))
+                    return false;
+                for (const auto &other : seen) {
+                    if (bounds.intersects(other))
+                        return false;
+                }
+                seen.append(bounds);
+            }
+            return true;
+        };
+        QTRY_VERIFY2(directoryFits(), "Channel tabs, list and controls must fit the narrow drawer");
+        auto clickTab = [&](QQuickItem *tab) {
+            QTest::mouseClick(window, Qt::LeftButton, Qt::NoModifier,
+                              tab->mapToScene(tab->boundingRect().center()).toPoint());
+        };
+        // Danish has wider status and playback labels than English.
+        QFile language(dir.filePath("vault-language"));
+        QVERIFY(language.open(QIODevice::WriteOnly));
+        language.write("da\n");
+        language.close();
+        Translator danish(language.fileName());
+        QVERIFY(QCoreApplication::installTranslator(&danish));
+        engine.retranslate();
+        QTRY_VERIFY(directoryFits());
+        clickTab(item(drawerSlot, "channelTab-vault"));
+        auto *vaultList = item(drawerSlot, "channelVaultList");
+        auto *linkedToggle = item(drawerSlot, "channelLinkedToggle");
+        QVERIFY(vaultList && linkedToggle);
+        QTRY_VERIFY(vaultList->isVisible() && linkedToggle->isVisible());
+        QTRY_VERIFY2(vaultList->height() >= 40, "Keep a usable Vault viewport below the channel tabs");
+        QVERIFY(drawerSlot->boundingRect().contains(
+            linkedToggle->mapRectToItem(drawerSlot, linkedToggle->boundingRect())));
+        QTRY_COMPARE(vaultList->property("count").toInt(), 1);
+        QVERIFY(QMetaObject::invokeMethod(vaultList, "positionViewAtEnd"));
+        QTRY_VERIFY(item(vaultList, "vaultOcmeToggle"));
+        auto *toggle = item(vaultList, "vaultOcmeToggle");
+        QVERIFY(toggle->isVisible());
+        QTRY_VERIFY2(vaultList->boundingRect().contains(
+            toggle->mapRectToItem(vaultList, toggle->boundingRect())),
+            "Keep the entire pending-row status toggle inside the scrolled Vault");
+        auto *row = item(vaultList, "vaultVideoRow");
+        QVERIFY(row && vaultList->boundingRect().contains(row->mapRectToItem(vaultList, row->boundingRect())));
+        clickTab(item(drawerSlot, "channelTab-ocme"));
+        QTRY_VERIFY(directoryFits());
+        QCoreApplication::removeTranslator(&danish);
+        engine.retranslate();
+        QTRY_VERIFY(directoryFits());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!window->property("drawerOpen").toBool());
+
         // Opening the guide reduces the stage even in a tall window.
         window->resize(460, 900);
         QTRY_VERIFY(stageViewport->width() == 460 && stageViewport->height() > 600 && flag->isVisible());
@@ -2005,6 +2088,7 @@ private slots:
         QTRY_VERIFY(drawerSlot->isVisible() && drawerSlot->width() == 460 && drawerSlot->height() > 0
                     && qAbs(drawerSlot->height() - drawerSlot->property("activeTargetH").toReal()) < 0.5
                     && stageViewport->height() < 460);
+        QTRY_VERIFY2(directoryFits(), "Channel controls must fit after switching to a bottom drawer");
         QTRY_VERIFY2(!flag->isVisible(), "Flag covers the headline above the guide");
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!window->property("drawerOpen").toBool());
