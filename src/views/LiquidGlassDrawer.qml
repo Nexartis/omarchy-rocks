@@ -35,16 +35,16 @@ Item {
     property bool showDidDetails: false
     property string pendingFocusTarget: ""
 
-    // Reserve one complete short row as the seek bar or a transfer message takes space.
-    // The normal stack needs 266 px including the row, plus any transfer message.
-    // The header, margins, four gaps, search field and share bar can yield 72 px.
-    readonly property bool localVault: docked && activeTab === "channels"
-                                       && channelsSubTab === "vault" && !showLinkedPlaylists
-    readonly property real vaultNaturalHeight: 266 + (vaultStatus.visible
-                                                      ? vaultStatus.implicitHeight + shareVaultCol.spacing : 0)
-    readonly property int vaultSpacingBudget: 72
-    readonly property real minimumVaultHeight: localVault ? vaultNaturalHeight - vaultSpacingBudget : 0
-    readonly property real vaultCompression: localVault
+    // The common controls take 176 px and yield 56 px of padding and gaps.
+    // Local videos add the search field, one gap and a 44 px row. Linked
+    // playlists need a full card including both actions, even during playback.
+    readonly property bool vaultActive: docked && activeTab === "channels" && channelsSubTab === "vault"
+    readonly property real linkedRowHeight: linkedList.currentItem ? linkedList.currentItem.implicitHeight : 80
+    readonly property real vaultNaturalHeight: 176 + (showLinkedPlaylists ? linkedRowHeight : 38 + 8 + 44)
+                                               + (vaultStatus.visible ? vaultStatus.implicitHeight + shareVaultCol.spacing : 0)
+    readonly property int vaultSpacingBudget: showLinkedPlaylists ? 56 : 72
+    readonly property real minimumVaultHeight: vaultActive ? vaultNaturalHeight - vaultSpacingBudget : 0
+    readonly property real vaultCompression: vaultActive
         ? Math.max(0, Math.min(1, (vaultNaturalHeight - height) / vaultSpacingBudget)) : 0
 
     function vaultSpace(normal, minimum) {
@@ -1708,21 +1708,41 @@ Item {
                         Item { visible: !channelPane.compact; Layout.fillWidth: true }
 
                         Rectangle {
+                            id: linkedToggle
                             objectName: "channelLinkedToggle"
                             visible: root.linkedPlaylistsRef !== null
+                            enabled: root.open && visible
                             implicitHeight: 24
                             readonly property string fullLabel: qsTr("Linked (%1)").arg(root.linkedPlaylistsRef ? root.linkedPlaylistsRef.count : 0)
                             Layout.fillWidth: channelPane.compact
                             Layout.minimumWidth: 24
                             implicitWidth: lpToggleLbl.implicitWidth + (channelPane.compact ? 6 : 14)
                             Accessible.name: fullLabel
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.checked: root.showLinkedPlaylists
+                            Accessible.onPressAction: toggle()
+                            activeFocusOnTab: true
+                            function toggle() { root.showLinkedPlaylists = !root.showLinkedPlaylists }
+                            // Claim these keys before the shell can tune a channel or start playback.
+                            function activationKey(event) {
+                                return (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier)
+                                       && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            }
+                            Keys.onShortcutOverride: function(event) {
+                                if (activationKey(event)) event.accepted = true
+                            }
+                            Keys.onPressed: function(event) {
+                                if (!activationKey(event)) return
+                                event.accepted = true
+                                if (!event.isAutoRepeat) toggle()
+                            }
                             ToolTip.visible: linkedMouse.containsMouse && (channelPane.compact || lpToggleLbl.truncated)
                             ToolTip.text: fullLabel
                             ToolTip.delay: 400
                             radius: 7
                             color: root.showLinkedPlaylists ? Qt.rgba(0.22, 0.91, 1.0, 0.20) : Qt.rgba(1, 1, 1, 0.04)
-                            border.width: 1
-                            border.color: root.showLinkedPlaylists ? "#38e8ff" : Qt.rgba(1, 1, 1, 0.08)
+                            border.width: activeFocus ? 2 : 1
+                            border.color: activeFocus ? theme.accent : root.showLinkedPlaylists ? "#38e8ff" : Qt.rgba(1, 1, 1, 0.08)
 
                             Text {
                                 id: lpToggleLbl
@@ -1743,7 +1763,7 @@ Item {
                                 hoverEnabled: true
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.showLinkedPlaylists = !root.showLinkedPlaylists
+                                onClicked: linkedToggle.toggle()
                             }
                         }
                     }
@@ -1760,16 +1780,20 @@ Item {
 
                     // Linked Playlists Panel (One-Way & E2EE Shared Archives)
                     ListView {
+                        id: linkedList
+                        objectName: "channelLinkedList"
                         visible: root.showLinkedPlaylists
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 7
+                        snapMode: height < 2 * root.linkedRowHeight ? ListView.SnapToItem : ListView.NoSnap
                         clip: true
                         model: root.linkedPlaylistsRef ? root.linkedPlaylistsRef.playlists : []
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
 
                         delegate: Rectangle {
                             required property var modelData
+                            objectName: "linkedPlaylistRow"
                             width: ListView.view.width
                             implicitHeight: lpCol.implicitHeight + 16
                             radius: 11

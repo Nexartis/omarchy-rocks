@@ -840,10 +840,10 @@ Basic.ApplicationWindow {
                 Flickable {
                     id: rightPanelContent
                     objectName: "rightPanelContent"
-                    // Keep both telemetry and the local Vault reachable on short tiles.
+                    // Keep telemetry and either Vault list reachable on short tiles.
                     // The panel only scrolls when the compact drawer cannot fit below stats.
                     contentWidth: width
-                    contentHeight: drawerRendered && glassDrawer.localVault
+                    contentHeight: drawerRendered && glassDrawer.vaultActive
                                    ? Math.max(height, statsPanelH + glassDrawer.minimumVaultHeight)
                                    : height
                     interactive: contentHeight > height
