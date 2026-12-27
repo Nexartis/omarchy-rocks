@@ -2,14 +2,14 @@
 # Maintainer: Tony Rose <174962249+tony-nexartis@users.noreply.github.com>
 
 pkgname=omarchy-rocks
-pkgver=2.4.0
+pkgver=2.4.1
 pkgrel=1
 pkgdesc='Omarchy Rocks Video Player — Native C++20 / Qt 6 Wayland video player, 10-channel OCME broadcast, declarative skins, single-owner Agent OS daemon, and Bezz VoD curator'
 arch=('x86_64' 'aarch64')
 url='https://github.com/Nexartis/omarchy-rocks'
 license=('MIT')
 depends=(
-  'omarchy-kit>=0.4.0'
+  'omarchy-kit>=0.5.0'
   'openssl'
   'sqlcipher'
   'zlib'

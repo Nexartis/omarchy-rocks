@@ -399,6 +399,8 @@
   "ON OCME ✓": "PÅ OCME ✓",
   "OS Default (%1)": "OS-standard (%1)",
   "OS agent permissions revoked": "OS-agenttilladelser tilbagekaldt",
+  "OS agent request cancelled.": "Anmodningen til OS-agenten blev annulleret.",
+  "OS agent request interrupted. Check the result before trying again.": "Anmodningen til OS-agenten blev afbrudt. Kontrollér resultatet, før du prøver igen.",
   "OS agent unavailable (%1). Switched to local curator.": "OS-agent utilgængelig (%1). Skiftede til lokal kurator.",
   "Observe": "Observér",
   "Omarchy Agent OS": "Omarchy Agent OS",

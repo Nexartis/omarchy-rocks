@@ -34,7 +34,7 @@ constexpr int kMaxConcurrentSockets = 16;
 constexpr int kMaxRegisteredSlots = 16;
 constexpr qint64 kMaxProofJsonBytes = 64 * 1024;
 constexpr qint64 kMaxTotalChunks = 65536;
-constexpr const char *kProxyUserAgent = "OmarchyRocks/2.4.0 (Omarchy Linux; +https://omarchyrocks.com)";
+constexpr const char *kProxyUserAgent = "OmarchyRocks/2.4.1 (Omarchy Linux; +https://omarchyrocks.com)";
 
 QByteArray generateTokenHex() {
     QByteArray raw(32, Qt::Uninitialized);

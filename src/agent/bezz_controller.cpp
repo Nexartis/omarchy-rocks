@@ -137,7 +137,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
       m_osAgentWatcher(omarchyDefaultsDir),
       m_consentStore(backend ? backend->configDir() : QDir::tempPath()),
       m_mcp(m_identity, m_stateDir, m_dataDir),
-      m_acp(m_identity),
+      m_acp(m_identity, this),
       m_cli(m_identity) {
     const bool effectiveMock = m_mockHost || m_identity.readEnvVar(m_identity.envMockVar) == QLatin1String("1");
     const QString envRuntime = m_identity.readEnv(QStringLiteral("RUNTIME_DIR"));
@@ -215,48 +215,52 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
             connectSelectedTransport();
     });
 
-    connect(&m_acp, &AcpClient::connectedChanged, this, [this] {
+    // A tool may already have run. An interrupted turn cannot be retried locally.
+    const auto interruptAcpTurn = [this](const QString &reason) {
+        if (!m_acpTurnActive)
+            return;
+        resetActiveTurnState();
+        appendChat(QStringLiteral("system"), reason == QLatin1String("cancelled")
+                       ? tr("OS agent request cancelled.")
+                       : tr("OS agent request interrupted. Check the result before trying again."));
+    };
+    connect(&m_acp, &AcpClient::promptInterrupted, this, interruptAcpTurn);
+    connect(&m_acp, &AcpClient::promptFailed, this, [interruptAcpTurn] {
+        interruptAcpTurn(QStringLiteral("interrupted"));
+    });
+    connect(&m_acp, &AcpClient::connectedChanged, this, [this, interruptAcpTurn] {
+        if (!m_acp.isConnected())
+            interruptAcpTurn(QStringLiteral("interrupted"));
         emit statusChanged();
         emit agentSelectionChanged();
     });
     connect(&m_acp, &AcpClient::chunkReceived, this, [this](const QString &delta) {
+        if (!m_acpTurnActive)
+            return;
         m_streamingText += delta;
         emit chatChanged();
     });
     connect(&m_acp, &AcpClient::toolCallStarted, this, [this](const QString &toolTitle) {
+        if (!m_acpTurnActive)
+            return;
         m_activeToolLabel = toolTitle;
         emit chatChanged();
     });
     connect(&m_acp, &AcpClient::promptCompleted, this, [this](const QString &fullText) {
-        m_busy = false;
-        m_lastPrompt.clear();
+        if (!m_acpTurnActive)
+            return;
         QString text = fullText.isEmpty() ? m_streamingText.trimmed() : fullText.trimmed();
         const QVariantMap card = m_turnPendingCard;
-        m_turnPendingCard.clear();
-        m_streamingText.clear();
-        m_activeToolLabel.clear();
+        resetActiveTurnState();
         if (text.isEmpty() && !card.isEmpty())
             text = tr("Queued up \"%1\" for your archive — hit Watch or open it in Playlist Studio.").arg(card.value(QStringLiteral("title")).toString());
         if (!text.isEmpty())
             appendChat(QStringLiteral("bezz"), text, card);
-        emit chatChanged();
-    });
-    connect(&m_acp, &AcpClient::promptFailed, this, [this](const QString &error) {
-        m_busy = false;
-        const QString fallback = m_lastPrompt;
-        m_lastPrompt.clear();
-        m_turnPendingCard.clear();
-        m_streamingText.clear();
-        m_activeToolLabel.clear();
-        appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
-        emit chatChanged();
-        if (!fallback.isEmpty())
-            runLocalCurator(fallback);
     });
 
     connect(&m_cli, &HeadlessCliClient::completed, this, [this](const QString &fullText) {
         m_busy = false;
-        m_lastPrompt.clear();
+        m_cliPrompt.clear();
         const QVariantMap card = m_turnPendingCard;
         m_turnPendingCard.clear();
         m_activeToolLabel.clear();
@@ -269,8 +273,8 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
     });
     connect(&m_cli, &HeadlessCliClient::failed, this, [this](const QString &error) {
         m_busy = false;
-        const QString fallback = m_lastPrompt;
-        m_lastPrompt.clear();
+        const QString fallback = m_cliPrompt;
+        m_cliPrompt.clear();
         m_turnPendingCard.clear();
         m_activeToolLabel.clear();
         appendChat(QStringLiteral("system"), tr("OS agent unavailable (%1). Switched to local curator.").arg(error));
@@ -376,6 +380,7 @@ BezzController::BezzController(Backend *backend, const QString &stateDir, const 
 }
 
 BezzController::~BezzController() {
+    QObject::disconnect(&m_acp, nullptr, this, nullptr);
     m_meshPollTimer.stop();
     QObject::disconnect(m_trustedWindowVisibleConn);
     QObject::disconnect(m_trustedWindowActiveConn);
@@ -853,8 +858,10 @@ bool BezzController::acceptSavedGrant(const AgentConsentRecord &record) {
 }
 
 void BezzController::resetActiveTurnState() {
+    ++m_turnGeneration;
     m_busy = false;
-    m_lastPrompt.clear();
+    m_acpTurnActive = false;
+    m_cliPrompt.clear();
     m_streamingText.clear();
     m_activeToolLabel.clear();
     m_turnPendingCard.clear();
@@ -964,16 +971,18 @@ void BezzController::dispatchOsAgentTurn(const QString &prompt) {
     const QString eff = effectiveHarness();
     const QString transport = OmarchyHostProbe::harnessTransport(eff);
 
+    ++m_turnGeneration;
     m_busy = true;
-    m_lastPrompt = prompt;
     m_turnPendingCard.clear();
     m_streamingText.clear();
     m_activeToolLabel = tr("Digging through the crates with %1...").arg(OmarchyHostProbe::harnessDisplayName(eff));
     emit chatChanged();
 
     if (transport == QStringLiteral("acp") && m_acp.isConnected()) {
+        m_acpTurnActive = true;
         m_acp.sendPrompt(buildSystemContext(), prompt);
     } else if (transport == QStringLiteral("cli")) {
+        m_cliPrompt = prompt;
         m_cli.runPrompt(eff, activeModelId(), m_dataDir + QStringLiteral("/agent-workspace"),
                         QCoreApplication::applicationFilePath(), m_mcp.origin(), m_mcp.bearerToken(),
                         buildSystemContext(), prompt);
@@ -1518,6 +1527,8 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         return;
     }
 
+    // An async tool can outlive its chat turn even when consent has not changed.
+    const auto turn = m_turnGeneration;
     if (toolName == QStringLiteral("bezz_search_sources")) {
         if (isPrivacyShieldBlockingEgress()) {
             respond({{QStringLiteral("ok"), false}, {QStringLiteral("error"), QStringLiteral("privacy_shield_egress_blocked")}});
@@ -1535,8 +1546,9 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
 
         QPointer<BezzController> self(this);
         m_backend->connectors()->searchAsync(
-            query, conns, limit, [self, query, conns, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
-                if (self && !found.isEmpty() && self->m_turnPendingCard.value(QStringLiteral("savedChannelId")).toString().isEmpty()) {
+            query, conns, limit, [self, turn, query, conns, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+                if (self && self->m_turnGeneration == turn && self->m_busy && !found.isEmpty()
+                    && self->m_turnPendingCard.value(QStringLiteral("savedChannelId")).toString().isEmpty()) {
                     SmartChannel draft;
                     draft.title = deriveSmartChannelTitle(query);
                     draft.query = query;
@@ -1553,11 +1565,14 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
     }
 
     // Network and token callbacks can arrive after a revoke, a replacement grant, or a shield change.
-    const auto mayFinishWrite = [owner = QPointer<BezzController>(this), generation = m_consentGeneration](
+    const auto mayFinishWrite = [owner = QPointer<BezzController>(this), generation = m_consentGeneration,
+                                 turn, fromAcp = m_acpTurnActive](
                                     const McpLoopbackServer::ToolResponder &reply) {
         QString reason;
         if (!owner || !owner->m_backend)
             reason = QStringLiteral("controller_destroyed");
+        else if (fromAcp && owner->m_turnGeneration != turn)
+            reason = QStringLiteral("acp_turn_ended");
         else if (generation != owner->m_consentGeneration || !owner->allowSafeWrite())
             reason = QStringLiteral("authority_refused_observe_or_wheel_held");
         else if (owner->isPrivacyShieldBlockingEgress())
@@ -1588,12 +1603,13 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         QPointer<BezzController> self(this);
         m_backend->connectors()->expandFromSeedsAsync(
             sc->items, fallbackQ, targetNew,
-            [self, chId, mayFinishWrite, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
+            [self, turn, chId, mayFinishWrite, respond = std::move(respond)](const QList<MediaItem> &found, const QString &note) {
                 if (!mayFinishWrite(respond))
                     return;
                 const int added = self->m_backend->appendItemsToSmartChannel(chId, found);
                 self->m_agentActedRecently = true;
-                if (const SmartChannel *updated = self->m_backend->findSmartChannel(chId))
+                if (const SmartChannel *updated = self->m_backend->findSmartChannel(chId);
+                    updated && self->m_turnGeneration == turn && self->m_busy)
                     self->m_turnPendingCard = self->buildSmartChannelCard(*updated, note.isEmpty() ? QStringLiteral("Expanded") : note);
                 respond({{QStringLiteral("ok"), true},
                          {QStringLiteral("channelId"), chId},
@@ -1647,7 +1663,7 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
         QPointer<BezzController> self(this);
         m_backend->playlistHub()->fetchPlaylistAsync(
             plId, /*recordImport=*/true,
-            [self, tune, mayFinishWrite, respond = std::move(respond)](bool ok, const SmartChannel &ch, const QJsonObject &meta, const QString &err) {
+            [self, turn, tune, mayFinishWrite, respond = std::move(respond)](bool ok, const SmartChannel &ch, const QJsonObject &meta, const QString &err) {
                 if (!mayFinishWrite(respond))
                     return;
                 if (!ok) {
@@ -1660,7 +1676,8 @@ void BezzController::invokeMcpToolAsync(const QString &toolName, const QJsonObje
                 if (tune)
                     self->m_backend->tuneChannelById(savedId, /*fromAgent=*/true);
                 self->m_agentActedRecently = true;
-                if (const SmartChannel *saved = self->m_backend->findSmartChannel(savedId))
+                if (const SmartChannel *saved = self->m_backend->findSmartChannel(savedId);
+                    saved && self->m_turnGeneration == turn && self->m_busy)
                     self->m_turnPendingCard = self->buildSmartChannelCard(*saved, QStringLiteral("Imported from omarchyrocks.com"));
                 respond({{QStringLiteral("ok"), true},
                          {QStringLiteral("channelId"), savedId},
@@ -3438,7 +3455,7 @@ void BezzController::syncManifestAndCardSummary() {
             m.url = QStringLiteral("unix://") + acpSock;
             if (signer && signer->isValid())
                 m.did = signer->signerDid();
-            m.capabilities = {QStringLiteral("acp.v2"), QStringLiteral("mcp.2025-11-25"), QStringLiteral("mcp.2026-07-28"),
+            m.capabilities = {QStringLiteral("acp.v1"), QStringLiteral("mcp.2025-11-25"), QStringLiteral("mcp.2026-07-28"),
                               QStringLiteral("media.curation"), QStringLiteral("playlist.studio"), QStringLiteral("privacy.redaction")};
             for (const QJsonValue &v : mcpToolSpecs()) {
                 const QJsonObject t = v.toObject();

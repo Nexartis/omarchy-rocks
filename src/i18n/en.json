@@ -399,6 +399,8 @@
   "ON OCME ✓": "ON OCME ✓",
   "OS Default (%1)": "OS Default (%1)",
   "OS agent permissions revoked": "OS agent permissions revoked",
+  "OS agent request cancelled.": "OS agent request cancelled.",
+  "OS agent request interrupted. Check the result before trying again.": "OS agent request interrupted. Check the result before trying again.",
   "OS agent unavailable (%1). Switched to local curator.": "OS agent unavailable (%1). Switched to local curator.",
   "Observe": "Observe",
   "Omarchy Agent OS": "Omarchy Agent OS",

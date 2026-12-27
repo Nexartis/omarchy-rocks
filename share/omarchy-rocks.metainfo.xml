@@ -37,6 +37,11 @@
   </categories>
   <content_rating type="oars-1.1" />
   <releases>
+    <release version="2.4.1" date="2026-12-27">
+      <description>
+        <p>Bezz clears cancelled and interrupted ACP requests without repeating them in the local curator.</p>
+      </description>
+    </release>
     <release version="2.4.0" date="2026-12-14">
       <description>
         <p>Omarchy Rocks 2.4.0: uniform 5-DB SQLCipher encryption with automatic key provisioning and migration (mesh.db, daemon.db, trust.db, vault-catalog.db, linked-playlists.db), systemd LISTEN_FDS socket survival (adoptedListenFd_), E2EE Share Vault and RAM-only loopback VaultStreamProxy (per-chunk Merkle + AES-256-GCM verification, 8-chunk OPENSSL_cleanse LRU, anti-DNS-rebinding SSRF check, 15s stall timeout returning 504), signed one-way linked playlists (LinkedPlaylistManager), omarchy.screening-marker/v1, Bezz A2A Thread Mesh sync, 38 bezz_* MCP tools, CH 10 Cybernetic Lab (eacctv.com / Alt+0), and OmarchyKit v0.3.2 pin.</p>

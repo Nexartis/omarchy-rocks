@@ -1950,7 +1950,7 @@ bool RocksDaemon::writeBezzAgentManifest(QString *errorOut) {
     m.minAssuranceRung = 0;
     m.authRequired = false;
     m.capabilities = {
-        QStringLiteral("acp.v2"),
+        QStringLiteral("acp.v1"),
         QStringLiteral("mcp.2025-11-25"),
         QStringLiteral("mcp.2026-07-28"),
         QStringLiteral("media.curation"),
@@ -1992,7 +1992,7 @@ HealthV2Report RocksDaemon::healthReport() const {
     rep.capabilities = QJsonObject{
         {QStringLiteral("sqlcipher"), SqliteStore::hasSqlCipherSupport()},
         {QStringLiteral("pqc_mldsa65"), m_signer ? m_signer->hasPqcCosigner() : false},
-        {QStringLiteral("acp_v1_v2"), true},
+        {QStringLiteral("acp_v1"), true},
         {QStringLiteral("dual_negotiation_mcp"), true},
         {QStringLiteral("runtime_grants"), true},
         {QStringLiteral("privacy_shield"), true},
