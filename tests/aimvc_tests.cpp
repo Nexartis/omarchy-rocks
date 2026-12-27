@@ -2125,16 +2125,25 @@ private slots:
         QTest::keyClick(window, Qt::Key_Enter, Qt::KeypadModifier);
         QTRY_VERIFY(vaultList->isVisible() && !linked->isVisible());
         QTest::keyClick(window, Qt::Key_Space);
-        QTRY_VERIFY(linked->isVisible() && !vaultList->isVisible() && item(linked, "linkedPlaylistRow"));
+        QTRY_VERIFY(linked->isVisible() && !vaultList->isVisible());
         QVERIFY(channelActions.isEmpty() && !backend.playbackRequested() && window->property("drawerOpen").toBool());
+        QTRY_VERIFY(item(linked, "linkedPlaylistRow"));
+        auto *linkedRow = item(linked, "linkedPlaylistRow");
+        QTRY_VERIFY(linkedRow->height() >= 80);
+        QTRY_VERIFY(contains(linked, linkedRow));
+
+        // Use the panel margin outside the nested list after its layout has settled.
+        const auto margin = panel->mapToScene(QPointF(6, panel->height() / 2));
+        QTest::mouseMove(window, margin.toPoint());
         for (int i = 0; i < 14 && !panel->property("atYEnd").toBool(); ++i) {
-            QTest::wheelEvent(window, point, QPoint(0, -120));
+            QTest::wheelEvent(window, margin, QPoint(0, -120));
             QTest::qWait(100);
         }
-        auto *linkedRow = item(linked, "linkedPlaylistRow");
-        QTRY_VERIFY(!panel->property("moving").toBool() && linkedRow && linkedRow->height() >= 80
-                    && contains(linked, linkedRow)
-                    && contains(drawerSlot, linked) && contains(drawerSlot, linkedToggle));
+        QTRY_VERIFY(!panel->property("moving").toBool());
+        QVERIFY(panel->property("atYEnd").toBool());
+        QVERIFY(contains(linked, linkedRow));
+        QVERIFY(contains(drawerSlot, linked));
+        QVERIFY(contains(drawerSlot, linkedToggle));
         clickTab(linkedToggle);
         QTRY_VERIFY(vaultList->isVisible() && !linked->isVisible());
         QTRY_VERIFY(contains(drawerSlot, vaultList));

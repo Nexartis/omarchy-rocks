@@ -39,7 +39,8 @@ Item {
     // Local videos add the search field, one gap and a 44 px row. Linked
     // playlists need a full card including both actions, even during playback.
     readonly property bool vaultActive: docked && activeTab === "channels" && channelsSubTab === "vault"
-    readonly property real linkedRowHeight: linkedList.currentItem ? linkedList.currentItem.implicitHeight : 80
+    readonly property int minimumLinkedRowHeight: 80
+    readonly property real linkedRowHeight: linkedList.currentItem ? linkedList.currentItem.implicitHeight : minimumLinkedRowHeight
     readonly property real vaultNaturalHeight: 176 + (showLinkedPlaylists ? linkedRowHeight : 38 + 8 + 44)
                                                + (vaultStatus.visible ? vaultStatus.implicitHeight + shareVaultCol.spacing : 0)
     readonly property int vaultSpacingBudget: showLinkedPlaylists ? 56 : 72
@@ -1795,7 +1796,7 @@ Item {
                             required property var modelData
                             objectName: "linkedPlaylistRow"
                             width: ListView.view.width
-                            implicitHeight: lpCol.implicitHeight + 16
+                            implicitHeight: Math.max(root.minimumLinkedRowHeight, lpCol.implicitHeight + 16)
                             radius: 11
                             color: Qt.rgba(1, 1, 1, 0.04)
                             border.width: 1
