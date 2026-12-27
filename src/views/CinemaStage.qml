@@ -253,8 +253,10 @@ Item {
         // Silky mouse-reactive depth parallax (non-blocking Wayland-safe HoverHandler)
         property real normPointerX: 0.0
         property real normPointerY: 0.0
-        property real parallaxX: backend.ambientMode ? (-normPointerX * 11.0) : 0.0
-        property real parallaxY: backend.ambientMode ? (-normPointerY * 7.0) : 0.0
+        readonly property real travelX: 11
+        readonly property real travelY: 7
+        property real parallaxX: backend.ambientMode ? (-normPointerX * travelX) : 0.0
+        property real parallaxY: backend.ambientMode ? (-normPointerY * travelY) : 0.0
         property real breathScale: 1.016
 
         Behavior on parallaxX { SmoothedAnimation { velocity: 120; duration: 360 } }
@@ -387,11 +389,23 @@ Item {
         // Real-time zero-gravity waving flag / ceremonial banner pinned to the skin's landmark.
         WavingFlag {
             id: lunarWavingFlag
+            // Reserve the full parallax range so pointer motion cannot toggle the flag.
+            readonly property real depth: 1.15
+            readonly property real anchorX: root.bgX + root.bgW * skin.flagX
+            readonly property real anchorY: root.bgY + root.bgH * skin.flagY
+            readonly property real reachX: lunarScene.travelX * depth
+            readonly property real reachY: lunarScene.travelY * depth
+            readonly property real heroTop: heroCol.y - heroOverlay.contentY
+            readonly property bool overlapsHero: anchorX - reachX < heroCol.x + heroCol.width
+                                                  && anchorX + width + reachX > heroCol.x
+                                                  && anchorY - reachY < heroTop + heroCol.height
+                                                  && anchorY + height + reachY > heroTop
             visible: root.showHomeScene && skin.flagEnabled
+                     && (!heroOverlay.visible || !overlapsHero)
             running: visible && backend.ambientMode
             source: skin.flagArtUrl
-            x: root.bgX + root.bgW * skin.flagX + lunarScene.parallaxX * 1.15
-            y: root.bgY + root.bgH * skin.flagY + lunarScene.parallaxY * 1.15
+            x: anchorX + lunarScene.parallaxX * depth
+            y: anchorY + lunarScene.parallaxY * depth
             width: root.bgW * skin.flagWidth
             height: root.bgH * skin.flagHeight
             amplitude: skin.flagAmplitude
