@@ -16,6 +16,8 @@ Item {
     property Item backdropSource: null
     property bool open: false
     property bool docked: true
+    property bool panelScrolls: false
+    property real viewportBottom: height
     property bool bottomDocked: false
     property string activeTab: "explorer" // "explorer" | "channels" | "bezz"
     property bool pinned: false
@@ -32,6 +34,23 @@ Item {
     property string expandedCommunityId: ""
     property bool showDidDetails: false
     property string pendingFocusTarget: ""
+
+    // The common controls take 176 px and yield 56 px of padding and gaps.
+    // Local videos add the search field, one gap and a 44 px row. Linked
+    // playlists need a full card including both actions, even during playback.
+    readonly property bool vaultActive: docked && activeTab === "channels" && channelsSubTab === "vault"
+    readonly property int minimumLinkedRowHeight: 80
+    readonly property real linkedRowHeight: linkedList.currentItem ? linkedList.currentItem.implicitHeight : minimumLinkedRowHeight
+    readonly property real vaultNaturalHeight: 176 + (showLinkedPlaylists ? linkedRowHeight : 38 + 8 + 44)
+                                               + (vaultStatus.visible ? vaultStatus.implicitHeight + shareVaultCol.spacing : 0)
+    readonly property int vaultSpacingBudget: showLinkedPlaylists ? 56 : 72
+    readonly property real minimumVaultHeight: vaultActive ? vaultNaturalHeight - vaultSpacingBudget : 0
+    readonly property real vaultCompression: vaultActive
+        ? Math.max(0, Math.min(1, (vaultNaturalHeight - height) / vaultSpacingBudget)) : 0
+
+    function vaultSpace(normal, minimum) {
+        return normal - Math.ceil((normal - minimum) * vaultCompression)
+    }
 
     readonly property bool hovered: drawerHover.hovered
     readonly property bool typingActive: root.open && (playlistSearchField.activeFocusField
@@ -252,6 +271,7 @@ Item {
             onClicked: function(mouse) { mouse.accepted = true }
         }
         WheelHandler {
+            enabled: !root.panelScrolls
             acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
             onWheel: function(event) { event.accepted = true }
         }
@@ -266,7 +286,7 @@ Item {
             // =============================================================
             Item {
                 Layout.fillWidth: true
-                implicitHeight: root.docked ? 40 : (drawerCard.width < 320 ? 42 : 48)
+                implicitHeight: root.docked ? root.vaultSpace(40, 30) : (drawerCard.width < 320 ? 42 : 48)
 
                 RowLayout {
                     anchors.fill: parent
@@ -1373,14 +1393,14 @@ Item {
                 visible: root.activeTab === "channels"
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                spacing: 8
+                spacing: root.vaultSpace(8, 2)
 
                 // Sub-tabs row + actions
                 RowLayout {
                     Layout.fillWidth: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
-                    Layout.topMargin: 10
+                    Layout.topMargin: root.vaultSpace(10, 2)
                     spacing: channelPane.compact ? 3 : 6
 
                     Repeater {
@@ -1625,8 +1645,8 @@ Item {
                     Layout.fillHeight: true
                     Layout.leftMargin: 12
                     Layout.rightMargin: 12
-                    Layout.bottomMargin: 12
-                    spacing: 8
+                    Layout.bottomMargin: root.vaultSpace(12, 2)
+                    spacing: root.vaultSpace(8, 2)
 
                     // Filter chips: All | Pending OCME | On OCME
                     RowLayout {
@@ -1689,21 +1709,41 @@ Item {
                         Item { visible: !channelPane.compact; Layout.fillWidth: true }
 
                         Rectangle {
+                            id: linkedToggle
                             objectName: "channelLinkedToggle"
                             visible: root.linkedPlaylistsRef !== null
+                            enabled: root.open && visible
                             implicitHeight: 24
                             readonly property string fullLabel: qsTr("Linked (%1)").arg(root.linkedPlaylistsRef ? root.linkedPlaylistsRef.count : 0)
                             Layout.fillWidth: channelPane.compact
                             Layout.minimumWidth: 24
                             implicitWidth: lpToggleLbl.implicitWidth + (channelPane.compact ? 6 : 14)
                             Accessible.name: fullLabel
+                            Accessible.role: Accessible.CheckBox
+                            Accessible.checked: root.showLinkedPlaylists
+                            Accessible.onPressAction: toggle()
+                            activeFocusOnTab: true
+                            function toggle() { root.showLinkedPlaylists = !root.showLinkedPlaylists }
+                            // Claim these keys before the shell can tune a channel or start playback.
+                            function activationKey(event) {
+                                return (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier)
+                                       && (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter)
+                            }
+                            Keys.onShortcutOverride: function(event) {
+                                if (activationKey(event)) event.accepted = true
+                            }
+                            Keys.onPressed: function(event) {
+                                if (!activationKey(event)) return
+                                event.accepted = true
+                                if (!event.isAutoRepeat) toggle()
+                            }
                             ToolTip.visible: linkedMouse.containsMouse && (channelPane.compact || lpToggleLbl.truncated)
                             ToolTip.text: fullLabel
                             ToolTip.delay: 400
                             radius: 7
                             color: root.showLinkedPlaylists ? Qt.rgba(0.22, 0.91, 1.0, 0.20) : Qt.rgba(1, 1, 1, 0.04)
-                            border.width: 1
-                            border.color: root.showLinkedPlaylists ? "#38e8ff" : Qt.rgba(1, 1, 1, 0.08)
+                            border.width: activeFocus ? 2 : 1
+                            border.color: activeFocus ? theme.accent : root.showLinkedPlaylists ? "#38e8ff" : Qt.rgba(1, 1, 1, 0.08)
 
                             Text {
                                 id: lpToggleLbl
@@ -1724,13 +1764,14 @@ Item {
                                 hoverEnabled: true
                                 anchors.fill: parent
                                 cursorShape: Qt.PointingHandCursor
-                                onClicked: root.showLinkedPlaylists = !root.showLinkedPlaylists
+                                onClicked: linkedToggle.toggle()
                             }
                         }
                     }
 
                     SearchField {
                         id: vaultSearchField
+                        Layout.preferredHeight: root.vaultSpace(implicitHeight, 28)
                         visible: !root.showLinkedPlaylists
                         Layout.fillWidth: true
                         iconName: "search"
@@ -1740,18 +1781,22 @@ Item {
 
                     // Linked Playlists Panel (One-Way & E2EE Shared Archives)
                     ListView {
+                        id: linkedList
+                        objectName: "channelLinkedList"
                         visible: root.showLinkedPlaylists
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         spacing: 7
+                        snapMode: height < 2 * root.linkedRowHeight ? ListView.SnapToItem : ListView.NoSnap
                         clip: true
                         model: root.linkedPlaylistsRef ? root.linkedPlaylistsRef.playlists : []
                         ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded; width: 4 }
 
                         delegate: Rectangle {
                             required property var modelData
+                            objectName: "linkedPlaylistRow"
                             width: ListView.view.width
-                            implicitHeight: lpCol.implicitHeight + 16
+                            implicitHeight: Math.max(root.minimumLinkedRowHeight, lpCol.implicitHeight + 16)
                             radius: 11
                             color: Qt.rgba(1, 1, 1, 0.04)
                             border.width: 1
@@ -2138,7 +2183,8 @@ Item {
                     // Compact E2EE Share Vault Action Bar (Creator Cubi + Thread Mesh)
                     Rectangle {
                         Layout.fillWidth: true
-                        implicitHeight: shareVaultCol.implicitHeight + 14
+                        readonly property int verticalPadding: root.vaultSpace(7, 2)
+                        implicitHeight: shareVaultCol.implicitHeight + 2 * verticalPadding
                         radius: 10
                         color: Qt.rgba(0.55, 0.36, 0.96, 0.10)
                         border.width: 1
@@ -2148,6 +2194,8 @@ Item {
                             id: shareVaultCol
                             anchors.fill: parent
                             anchors.margins: 7
+                            anchors.topMargin: parent.verticalPadding
+                            anchors.bottomMargin: parent.verticalPadding
                             spacing: 5
 
                             RowLayout {
@@ -2241,6 +2289,7 @@ Item {
                             }
 
                             Text {
+                                id: vaultStatus
                                 visible: vault.shareVaultStatus.length > 0 || vault.shareVaultError.length > 0
                                 Layout.fillWidth: true
                                 textFormat: Text.PlainText
@@ -2249,6 +2298,27 @@ Item {
                                 font.pixelSize: 9
                                 color: vault.shareVaultError.length > 0 ? "#fbbf24" : "#c4b5fd"
                                 elide: Text.ElideRight
+                                objectName: "vaultTransferStatus"
+                                activeFocusOnTab: truncated
+                                Accessible.name: text
+                                HoverHandler { id: statusHover }
+                                ToolTip {
+                                    id: statusTip
+                                    // Read-only detail must not intercept scroll input.
+                                    enabled: false
+                                    objectName: "vaultTransferDetail"
+                                    visible: vaultStatus.visible && vaultStatus.truncated
+                                             && (statusHover.hovered || vaultStatus.activeFocus)
+                                             && (!root.panelScrolls || vaultStatus.mapToItem(root, 0, vaultStatus.height).y
+                                                                      <= root.viewportBottom)
+                                    width: Math.min(360, root.width - 16)
+                                    contentItem: Text {
+                                        text: vaultStatus.text
+                                        color: statusTip.palette.toolTipText
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                    }
+                                }
                             }
                         }
                     }

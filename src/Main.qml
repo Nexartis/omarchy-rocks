@@ -837,8 +837,43 @@ Basic.ApplicationWindow {
                 }
 
                 // Keep inner panel rendered at full target dimensions while slot animates open/closed
-                Item {
+                Flickable {
                     id: rightPanelContent
+                    objectName: "rightPanelContent"
+                    // Keep telemetry and either Vault list reachable on short tiles.
+                    // The panel only scrolls when the compact drawer cannot fit below stats.
+                    contentWidth: width
+                    contentHeight: drawerRendered && glassDrawer.vaultActive
+                                   ? Math.max(height, statsPanelH + glassDrawer.minimumVaultHeight)
+                                   : height
+                    interactive: contentHeight > height
+                    flickableDirection: Flickable.VerticalFlick
+                    boundsBehavior: Flickable.StopAtBounds
+                    onInteractiveChanged: if (!interactive) contentY = 0
+                    // Opening stats or resizing can move the focused control below the viewport.
+                    onHeightChanged: Qt.callLater(revealFocus)
+                    onContentHeightChanged: Qt.callLater(revealFocus)
+                    function revealFocus() {
+                        const item = win.activeFocusItem
+                        if (!interactive || !item || !item.visible) return
+                        let ancestor = item
+                        while (ancestor && ancestor !== contentItem) ancestor = ancestor.parent
+                        if (!ancestor || item.height > height) return
+                        const top = item.mapToItem(contentItem, 0, 0).y
+                        const bottom = top + item.height
+                        if (top < contentY || bottom > contentY + height) {
+                            cancelFlick()
+                            contentY = Math.max(0, Math.min(contentHeight - height,
+                                                          top < contentY ? top : bottom - height))
+                        }
+                    }
+                    Connections {
+                        target: win
+                        function onActiveFocusItemChanged() { rightPanelContent.revealFocus() }
+                    }
+                    Basic.ScrollBar.vertical: Basic.ScrollBar {
+                        policy: rightPanelContent.interactive ? Basic.ScrollBar.AlwaysOn : Basic.ScrollBar.AlwaysOff
+                    }
                     x: 0
                     y: 0
                     width: middleSplit.portraitStack
@@ -913,6 +948,8 @@ Basic.ApplicationWindow {
                         width: parent.width
                         height: Math.max(0, parent.height - rightPanelContent.statsPanelH)
                         docked: true
+                        panelScrolls: rightPanelContent.interactive
+                        viewportBottom: rightPanelContent.contentY + rightPanelContent.height - y
                         bottomDocked: middleSplit.portraitStack
                         backdropSource: null
                         open: win.fullAppChromeActive && win.rightDrawerOpen

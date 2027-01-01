@@ -2071,8 +2071,91 @@ private slots:
             "Keep the entire pending-row status toggle inside the scrolled Vault");
         auto *row = item(vaultList, "vaultVideoRow");
         QVERIFY(row && vaultList->boundingRect().contains(row->mapRectToItem(vaultList, row->boundingRect())));
+
+        // At minimum size a seek bar and offline transfer error still leave one complete row.
+        window->resize(440, 340);
+        backend.updateMediaTimeline(12000, 90000, true);
+        QVERIFY(!backend.enrolled() && !backend.hasCreatorSession());
+        QVERIFY(!vault.pullFromCubi({}, {}) && !vault.shareVaultError().isEmpty());
+        auto *dock = item(window->contentItem(), "bottomControlDock");
+        auto *status = item(drawerSlot, "vaultTransferStatus");
+        auto *panel = item(drawerSlot, "rightPanelContent");
+        auto *tip = window->findChild<QObject *>("vaultTransferDetail");
+        QVERIFY(dock && status && panel && tip);
+        const auto contains = [](QQuickItem *outer, QQuickItem *inner) {
+            return outer->boundingRect().contains(inner->mapRectToItem(outer, inner->boundingRect()));
+        };
+        QTRY_VERIFY(dock->height() == 78 && status->isVisible() && status->property("truncated").toBool());
+        QTRY_VERIFY(vaultList->height() >= 44 && contains(drawerSlot, vaultList)
+                    && contains(vaultList, row) && contains(vaultList, toggle) && contains(drawerSlot, status));
+
+        // Tab reveals the clipped status. Its tooltip must leave wheel scrolling available.
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(panel->property("interactive").toBool() && !contains(drawerSlot, status));
+        for (int i = 0; i < 60 && !status->hasActiveFocus(); ++i)
+            QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(status->hasActiveFocus() && contains(drawerSlot, status) && tip->property("visible").toBool());
+        const auto point = panel->mapToScene(QPointF(14, panel->height() - 16));
+        QTest::mouseMove(window, point.toPoint());
+        for (int i = 0; i < 14 && !panel->property("atYBeginning").toBool(); ++i) {
+            QTest::wheelEvent(window, point, QPoint(0, 120));
+            QTest::qWait(100);
+        }
+        QTRY_VERIFY(panel->property("atYBeginning").toBool() && !tip->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(!panel->property("interactive").toBool() && contains(drawerSlot, status));
+
+        // Switch lists while telemetry is open. Use a display-only card, with no linked storage.
+        auto *linked = item(drawerSlot, "channelLinkedList");
+        const QVariantMap card{{"title", "Linked test"}, {"syncMode", "single_owner"},
+                               {"localItems", 0}, {"totalItems", 2}, {"revision", 1}, {"epoch", 1}};
+        QVERIFY(linked && linked->setProperty("model", QVariantList{card}));
+        for (int i = 0; i < 60 && !linkedToggle->hasActiveFocus(); ++i)
+            QTest::keyClick(window, Qt::Key_Tab);
+        QTRY_VERIFY(linkedToggle->hasActiveFocus());
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(panel->property("interactive").toBool() && contains(drawerSlot, linkedToggle));
+
+        // Return normally tunes the selected channel and closes the drawer in this state.
+        QVERIFY(backend.totalChannelCount() > 0 && !backend.playbackRequested());
+        QVERIFY(!window->property("typing").toBool() && !window->property("quickSwitcherOpen").toBool());
+        QSignalSpy channelActions(&backend, &Backend::operatorManualAction);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(linked->isVisible() && !vaultList->isVisible());
+        QTest::keyClick(window, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_VERIFY(vaultList->isVisible() && !linked->isVisible());
+        QTest::keyClick(window, Qt::Key_Space);
+        QTRY_VERIFY(linked->isVisible() && !vaultList->isVisible());
+        QVERIFY(channelActions.isEmpty() && !backend.playbackRequested() && window->property("drawerOpen").toBool());
+        QTRY_VERIFY(item(linked, "linkedPlaylistRow"));
+        auto *linkedRow = item(linked, "linkedPlaylistRow");
+        QTRY_VERIFY(linkedRow->height() >= 80);
+        QTRY_VERIFY(contains(linked, linkedRow));
+
+        // Use the panel margin outside the nested list after its layout has settled.
+        const auto margin = panel->mapToScene(QPointF(6, panel->height() / 2));
+        QTest::mouseMove(window, margin.toPoint());
+        for (int i = 0; i < 14 && !panel->property("atYEnd").toBool(); ++i) {
+            QTest::wheelEvent(window, margin, QPoint(0, -120));
+            QTest::qWait(100);
+        }
+        QTRY_VERIFY(!panel->property("moving").toBool());
+        QVERIFY(panel->property("atYEnd").toBool());
+        QVERIFY(contains(linked, linkedRow));
+        QVERIFY(contains(drawerSlot, linked));
+        QVERIFY(contains(drawerSlot, linkedToggle));
+        clickTab(linkedToggle);
+        QTRY_VERIFY(vaultList->isVisible() && !linked->isVisible());
+        QTRY_VERIFY(contains(drawerSlot, vaultList));
+        QTest::keyClick(window, Qt::Key_I);
+        QTRY_VERIFY(!panel->property("interactive").toBool());
+        backend.updateMediaTimeline(0, 0, false);
+        window->resize(460, 380);
+        QTRY_VERIFY(dock->height() == 66);
+        QVERIFY(linkedToggle->hasActiveFocus());
         clickTab(item(drawerSlot, "channelTab-ocme"));
         QTRY_VERIFY(directoryFits());
+        QVERIFY(!linkedToggle->hasActiveFocus());
         QCoreApplication::removeTranslator(&danish);
         engine.retranslate();
         QTRY_VERIFY(directoryFits());
