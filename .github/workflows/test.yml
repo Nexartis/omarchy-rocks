@@ -8,10 +8,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: test-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     name: Build, lint, and test (Arch Linux Qt 6)
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     container: archlinux:latest
     defaults:
       run:
@@ -28,6 +33,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: omarchy-rocks
+          persist-credentials: false
 
       # OmarchyKit sibling checkout pinned to v0.5.0 tag (public MIT dependency resolved by CMakeLists.txt via OMARCHYKIT_SOURCE_DIR).
       - name: Checkout OmarchyKit
